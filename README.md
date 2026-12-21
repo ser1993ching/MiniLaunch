@@ -20,13 +20,13 @@ A tiny Windows launcher that stays out of your way — **no installer, no .NET n
 
 ## Why you'll like it
 
-- **Fast to invoke. Press `Ctrl+Space` (or any hotkey you pick), type a few letters, hit `Enter`. Done.**
-- **Finds everything you use. Start Menu apps, installed programs, Microsoft Store apps, folders, and your own favorite websites.**
-- **Speaks your shorthand. Search Chinese app names by full pinyin (`qidongqi`), initials (`qdq`), or any middle part (`hy` → 腾讯会议). Common aliases like `wx` → 微信 also work. Multiple words combine with AND — e.g. `docker 微信`.**
-- **Learns what you use. Frequently and recently used entries float to the top automatically.**
-- **Add your own shortcuts. Drag an `.exe` or shortcut into the window, add folder shortcuts, or save favorite websites to open in your default browser.**
-- **Barely there. A single 3.8 MB exe. No installer, no .NET runtime required. Sits quietly in the tray with 0% idle CPU and about 14 MB of memory — no growth over time.**
-- **Private by design. Everything runs locally; your config and history stay in `%APPDATA%\MiniLaunch\`.**
+- Fast to invoke. Press `Ctrl+Space` (or any **hotkey** you pick), type a few letters, hit `Enter`. Done.
+- Finds everything you use. **Apps**, **programs**, **folders**, and **websites** — all from one search box.
+- Speaks your shorthand. Search Chinese app names by **full pinyin** (`qidongqi`), **initials** (`qdq`), or any **middle part** (`hy` → 腾讯会议). Common **aliases** like `wx` → 微信 also work. Multiple words combine with AND — e.g. `docker 微信`.
+- Learns what you use. **Frequently and recently used** entries float to the top automatically.
+- Add your own shortcuts. **Drag & drop** an `.exe` or shortcut into the window, add **folder shortcuts**, or save **website shortcuts** to open in your default browser.
+- Barely there. A single **3.8 MB** exe. **No installer, no .NET runtime** required. Sits quietly in the tray with **0% idle CPU** and about **14 MB** of memory — no growth over time.
+- Private by design. Everything runs **locally**; your config and history stay in `%APPDATA%\MiniLaunch\`.
 
 ---
 
