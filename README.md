@@ -14,10 +14,10 @@ Native Win32 self-drawn UI · Zero NuGet packages · Zero reflection · **0% CPU
 
 <p align="center">
   <img src="https://img.shields.io/badge/idle_CPU-0.000%25-brightgreen" alt="0.000% idle CPU" />
-  <img src="https://img.shields.io/badge/memory-15.2MB-brightgreen" alt="15.2 MB private memory" />
+  <img src="https://img.shields.io/badge/memory-13.9MB-brightgreen" alt="13.9 MB private memory" />
   <img src="https://img.shields.io/badge/NuGet_deps-0-brightgreen" alt="Zero NuGet dependencies" />
   <img src="https://img.shields.io/badge/reflection-none-brightgreen" alt="Zero reflection" />
-  <img src="https://img.shields.io/badge/exe-12.1MB-blue" alt="12.1 MB single file" />
+  <img src="https://img.shields.io/badge/exe-3.8MB-blue" alt="3.8 MB NativeAOT executable" />
   <img src="https://img.shields.io/badge/UI-pure_Win32_P%2FInvoke-0078D4" alt="Pure Win32 P/Invoke" />
   <img src="https://img.shields.io/badge/platform-Windows_10%2B-0078D4" alt="Windows 10+" />
   <img src="https://img.shields.io/badge/language-C%23-239120" alt="C#" />
@@ -41,17 +41,17 @@ Native Win32 self-drawn UI · Zero NuGet packages · Zero reflection · **0% CPU
 **常驻内存占用低、消耗资源少**是 MiniLaunch 的第一设计目标，而不是事后优化。
 **Minimal resident memory and resource consumption** is the *first* design goal of MiniLaunch, not a later optimization.
 
-下表为**实测数据**（Windows 10/11，Release 自包含裁剪单文件版，`--preview` 模式运行 12 秒后采样 10 秒）：
-The table below shows **measured numbers** (Windows 10/11, Release self-contained trimmed single-file build, sampled for 10 s after a 12 s warm-up in `--preview` mode):
+下表为**实测数据**（Windows 10/11，Release NativeAOT 原生单文件版，`--preview` 模式运行 12 秒后采样 10 秒）：
+The table below shows **measured numbers** (Windows 10/11, Release NativeAOT build, sampled for 10 s after a 12 s warm-up in `--preview` mode):
 
 | 指标 | Metric | 实测 | Measured |
 | --- | --- | --- | --- |
 | **空闲 CPU 占用** | **Idle CPU usage** | **0.0 ms / 10 s（0.000% 单核）** | **0.0 ms per 10 s (0.000% of one core)** |
-| **私有内存（常驻）** | **Private memory (resident)** | **15.2 MB** | **15.2 MB** |
-| 工作集（含共享运行时页） | Working set (incl. shared runtime pages) | 50.6 MB，10 秒内**零增长** | 50.6 MB, **zero growth** over 10 s |
-| 线程数 | Threads | 15 | 15 |
-| 句柄数 | Handles | 423 | 423 |
-| 可执行文件体积 | Executable size | **12.1 MB**（自包含 + 裁剪，单文件） | **12.1 MB** (self-contained + trimmed, single file) |
+| **私有内存（常驻）** | **Private memory (resident)** | **13.9 MB** | **13.9 MB** |
+| 工作集（含共享运行时页） | Working set (incl. shared runtime pages) | 43 MB，10 秒内**零增长** | 43 MB, **zero growth** over 10 s |
+| 线程数 | Threads | 16 | 16 |
+| 句柄数 | Handles | 375 | 375 |
+| 可执行文件体积 | Executable size | **3.8 MB**（NativeAOT 原生单文件） | **3.8 MB** (NativeAOT native single file) |
 | 无 UI 纯逻辑进程 | Headless process (self-test) | **1.3 MB** 工作集 | **1.3 MB** working set |
 
 #### 是怎么做到的 / How it stays small
@@ -62,7 +62,7 @@ The table below shows **measured numbers** (Windows 10/11, Release self-containe
 | **窗口隐藏用 `SW_HIDE`** | Hidden with `SW_HIDE`, never destroyed | 呼出/隐藏不销毁窗口、不重建字体与 GDI 对象，避免反复申请与释放系统资源 |
 | **图标 LRU 硬上限 64** | Icon cache capped at 64 HICONs | 图标数量再多，常驻 GDI 对象也只有 64 个；驱逐时立即 `DestroyIcon`，不泄漏句柄 |
 | **纯原生 Win32 UI** | Native Win32 UI only | 没有 WebView / Electron 的多进程渲染器（一个 Electron 应用光渲染进程就上百 MB），也没有 WinForms/WPF 的控件与样式对象开销 |
-| **源生成 JSON + 裁剪** | Source-generated JSON, trimmed | 无反射、无元数据膨胀，运行时不需要加载整棵类型图 |
+| **源生成 JSON + NativeAOT** | Source-generated JSON + NativeAOT | 无反射、无 JIT、无元数据膨胀；发布为原生单文件 exe（约 3.8 MB），运行时不需要加载整棵类型图 |
 | **扫描分两阶段** | Two-phase scanning | UWP 扫描（要拉 powershell）推迟到窗口首次显示之后，**开机自启常驻时完全不消耗启动资源** |
 
 > **对比参照**：一个基于 Electron 的启动器常驻内存普遍在 150–300 MB 量级；MiniLaunch 的私有内存约为其 **1/10 ~ 1/20**，且空闲 CPU 为 0。
@@ -77,9 +77,9 @@ The table below shows **measured numbers** (Windows 10/11, Release self-containe
 | 中文 | English |
 | --- | --- |
 | **MiniLaunch** 是一个对标 uTools 的 Windows 桌面启动器，但只保留最核心的一条链路：**呼出 → 搜索 → 启动**。 | **MiniLaunch** is a Windows desktop launcher in the spirit of uTools, stripped down to one single flow: **invoke → search → launch**. |
-| **常驻内存占用低、消耗资源少**：实测**空闲 CPU 0.000%**（10 秒内 0.0 ms）、**私有内存 15.2 MB**、句柄 423、线程 15，且**内存零增长**。 | **Minimal resident memory and resource consumption**: measured **0.000% CPU while idle** (0.0 ms over 10 s), **15.2 MB private memory**, 423 handles, 15 threads, and **zero memory growth**. |
+| **常驻内存占用低、消耗资源少**：实测**空闲 CPU 0.000%**（10 秒内 0.0 ms）、**私有内存 13.9 MB**、句柄 375、线程 16，且**内存零增长**。 | **Minimal resident memory and resource consumption**: measured **0.000% CPU while idle** (0.0 ms over 10 s), **13.9 MB private memory**, 375 handles, 16 threads, and **zero memory growth**. |
 | 全部界面用 **Win32 P/Invoke 自绘**：没有 WinForms、没有 WPF、没有 WebView、没有 Electron，也**不引用任何 NuGet 包**。 | The entire UI is **hand-drawn with raw Win32 P/Invoke**: no WinForms, no WPF, no WebView, no Electron, and **no NuGet packages at all**. |
-| JSON 序列化走 **`System.Text.Json` 源生成**，全程无反射，因此可以安全地裁剪（AOT）发布。 | JSON serialization uses **`System.Text.Json` source generation** — zero reflection, so the binary can be safely trimmed and published AOT. |
+| JSON 序列化走 **`System.Text.Json` 源生成**，全程无反射，因此可以用 **NativeAOT** 直接编译成原生 exe。 | JSON serialization uses **`System.Text.Json` source generation** — zero reflection, so it compiles cleanly with **NativeAOT** into a native executable. |
 | 窗口隐藏使用 `SW_HIDE`（不销毁）、**零定时器、零轮询**，图标只保留 LRU 64 项 HICON，因此**长期挂机也不涨内存、不吃 CPU**。 | The window is hidden with `SW_HIDE` (never destroyed), there are **no timers and no polling**, and only 64 HICONs are kept in an LRU cache — so it can sit in the tray for days without growing or burning CPU. |
 | 一次按键呼出（默认 `Ctrl+Space`），输入即筛，方向键选，`Enter` 启动。 | One keystroke to summon (default `Ctrl+Space`), type to filter, arrow keys to select, `Enter` to launch. |
 
@@ -201,17 +201,18 @@ Bottom: the *Add website…* dialog — name + URL, with the already-added websi
 | 平台 | Releases 页面 | 附件 | 国内速度 |
 | --- | --- | --- | --- |
 | GitHub | [ser1993ching/MiniLaunch/releases](https://github.com/ser1993ching/MiniLaunch/releases) | `MiniLaunch.exe`（单文件免安装，双击即用）<br>`MiniLaunch-<版本>-win-x64.zip` | 慢（Release 附件被限速 ~12KB/s） |
-| Gitee | [yangwei01/mini-launch/releases](https://gitee.com/yangwei01/mini-launch/releases) | 同上两个附件 | **快（实测 12MB 约 6 秒），国内首选** |
+| Gitee | [yangwei01/mini-launch/releases](https://gitee.com/yangwei01/mini-launch/releases) | 同上两个附件 | **快（实测 3.8MB 约 2 秒），国内首选** |
 
 | 版本 | 说明 |
 | --- | --- |
-| **1.7（当前）** | 新版应用图标：深蓝圆角底 + 冰白放大镜 + 青色右箭头（真·透明圆角，自动抠掉母版的方形底色）；图标源独立到 `newIcon/`；自检 155 项 |
+| **1.8（当前）** | 改用 **NativeAOT** 发布：原生编译单文件，exe **3.8 MB**（原 12.1 MB），空闲私有内存 13.9 MB；无 JIT、无需安装 .NET 运行时；自检 155 项 |
+| 1.7（历史版本） | 新版应用图标：深蓝圆角底 + 冰白放大镜 + 青色右箭头（真·透明圆角，自动抠掉母版的方形底色）；图标源独立到 `newIcon/`；自检 155 项 |
 | 1.6（历史版本） | 第二轮全面审查修复（扫描/退出/配置/自启）+ 输入框缺角修复 + 文件夹标签行；自检 155 项 |
 | 1.5（历史版本） | 新增网站快速访问等；自检 127 项 |
 | 1.4（历史版本） | 拼音搜索（全字集）；自检 96 项 |
 | 1.3 / 1.2 / 1.1 / 1.0（历史版本） | 呼出排序、文件夹快速启动、首个公开版本 —— **旧版本不会被删除**，始终可在 Releases 页面翻到 |
 
-> 每次推送版本标签（`git push origin 1.7`）都会由 GitHub Actions 自动构建、自检并把
+> 每次推送版本标签（`git push origin 1.8`）都会由 GitHub Actions 自动构建、自检并把
 > `MiniLaunch.exe` 挂到该标签的 Release 上，无需手工上传。
 > Windows 运行时会弹出「已保护你的电脑」蓝色窗口 —— 点 **更多信息 → 仍要运行** 即可。
 
@@ -224,8 +225,8 @@ Bottom: the *Add website…* dialog — name + URL, with the already-added websi
 | | |
 | --- | --- |
 | 操作系统 / OS | Windows 10 1607+ / Windows 11（**不支持** Win7 / 8.1，.NET 8 运行时本身不支持） |
-| 运行时 / Runtime | **无需安装 .NET** — 发布的单文件 exe 已自包含整个运行时 |
-| 磁盘 / Disk | 单文件约 **12 MB**（自包含 + 裁剪） |
+| 运行时 / Runtime | **无需安装 .NET** — NativeAOT 原生编译，运行时已直接编进 exe |
+| 磁盘 / Disk | 单文件约 **3.8 MB**（NativeAOT 原生单文件） |
 
 ### 构建 / Build
 
@@ -256,9 +257,9 @@ Must be **all green** (current baseline: **155 assertions passed**) with exit co
 > The root `Directory.Build.props` redirects bin/obj/publish into the in-repo `artifacts/` folder, so **no `-o` is needed** and nothing is written outside the repository.
 
 ```bash
-# 输出：artifacts/publish/MiniLaunch/release_win-x64/
-dotnet publish MiniLaunch/MiniLaunch.csproj -c Release -r win-x64 --self-contained \
-  -p:PublishSingleFile=true -p:PublishTrimmed=true
+# 输出：artifacts/publish/MiniLaunch/release_win-x64/（NativeAOT 原生单文件，约 3.8 MB）
+# csproj 已设 PublishAot=true；需要 MSVC 链接器（VS Build Tools）+ Windows SDK
+dotnet publish MiniLaunch/MiniLaunch.csproj -c Release -r win-x64 --self-contained
 
 cp artifacts/publish/MiniLaunch/release_win-x64/MiniLaunch.exe \
    artifacts/publish/MiniLaunch/release_win-x64/MiniLaunch.pdb \
@@ -267,8 +268,7 @@ cp artifacts/publish/MiniLaunch/release_win-x64/MiniLaunch.exe \
 
 发布后核对：运行 `./MiniLaunch.exe --selftest`，应显示 **155 项通过**（拿到旧产物会显示 127/96/70/60）。
 
-> 发布**不带** `PublishReadyToRun` —— SDK 的单文件打包器会重建宿主 exe 并丢弃图标资源（PE 里只剩 RCDATA/VERSION/MANIFEST）。
-> Do **not** enable `PublishReadyToRun` — the single-file bundler rebuilds the host executable and drops the embedded icon resource.
+> `dotnet build` 仍是常规 JIT 构建（调试用），只有 `dotnet publish` 走 NativeAOT；发布产物是原生 exe，不依赖 JIT/运行时安装。
 
 ---
 
@@ -276,10 +276,10 @@ cp artifacts/publish/MiniLaunch/release_win-x64/MiniLaunch.exe \
 
 | 约束 | Constraint | 说明 |
 | --- | --- | --- |
-| 常驻内存 | Tiny footprint | **空闲 CPU 0.000%（实测 10 秒 0.0 ms）· 私有内存 15.2 MB · 句柄 423 · 线程 15 · 内存零增长**；窗口隐藏用 `SW_HIDE` 不销毁，零定时器、零轮询，图标 LRU 上限 64 项 |
+| 常驻内存 | Tiny footprint | **空闲 CPU 0.000%（实测 10 秒 0.0 ms）· 私有内存 13.9 MB · 句柄 375 · 线程 16 · 内存零增长**；窗口隐藏用 `SW_HIDE` 不销毁，零定时器、零轮询，图标 LRU 上限 64 项 |
 | 纯 Win32 | No UI framework | 所有控件都是原生窗口（`EDIT` 子控件经 `SetWindowSubclass` 子类化），列表用 GDI 双缓冲自绘；无 WebView/Electron 渲染进程 |
 | 零 NuGet | No NuGet packages | 只依赖 .NET 8 BCL；JSON 用源生成上下文 `JsonCtx` |
-| 零反射 | No reflection | 所有可序列化类型都在 `JsonCtx` 中登记 `[JsonSerializable]`，保证裁剪/AOT 安全 |
+| 零反射 | No reflection | 所有可序列化类型都在 `JsonCtx` 中登记 `[JsonSerializable]`，保证裁剪/NativeAOT 安全 |
 | W 版 API | Unicode-only P/Invoke | 所有带 `string`/`StringBuilder` 的 `DllImport` 均声明 `CharSet = CharSet.Unicode`，保证中文路径可用 |
 | UTF-8 BOM | BOM-encoded sources | 源文件一律 UTF-8 with BOM（系统代码页为 GBK 时会乱码），csproj 另设 `CodePage=65001` |
 | 低版本降级 | Graceful degradation | `SetProcessDpiAwarenessContext`、`GetDpiForWindow` 等高版本 API 统一降级到 `SetProcessDPIAware` / `GetDeviceCaps`，老系统不会崩 |
@@ -363,6 +363,7 @@ A：确认没有开启 `PublishReadyToRun`，并确认用的是**最新**产物�
 
 | 版本 | 发布日期 | 内容 |
 | --- | --- | --- |
+| **1.8** | 2026-11-17 | **改用 NativeAOT 发布**：`PublishAot=true` 直接产出原生单文件 exe，体积从 12.1 MB 降到 **3.8 MB**；空闲私有内存 13.9 MB、工作集 43 MB、线程 16、句柄 375，仍空闲 CPU 为零、内存零增长；COM 走手工 vtable、JSON 走源生成，无反射，发布版自检 155 项全绿。 |
 | **1.7** | 2026-11-17 | **全新应用图标**：深蓝圆角底 + 冰白放大镜 + 青色右向箭头。图标源独立到 `newIcon/`（1024 母版），`tools/make_icon.py` 改为「取源 → 抠底 → 打包」：自动检测圆角几何、算覆盖率反解真实底色，**去掉母版自带的方形黑底**，四角为真透明圆角；重新打包 16~256 共 10 个尺寸（≤128 为 32 位 BMP、256 为 PNG）。自检 155 项。 |
 | **1.6** | 2026-11-16 | 第二轮全面代码审查修复：扫描重扫记账（新增/删除/改名不再被丢弃）、选目录僵尸进程（消息泵不再吞 WM_QUIT）、`config.json` 空字段崩溃、开机自启指向构建目录、开始菜单无限递归、UAC 提权卡界面；界面侧修复输入框「缺角」与文字垂直居中，新增「已添加的文件夹」标签行（最多 4 行 + 未显示提示）。自检 155 项。 |
 | 1.5 | 2026-11-16 | 新增**网站快速访问**：托盘「添加网站…」自定义常用网址，回车用默认浏览器打开；列表带地球图标与「网站」标记，支持名称/拼音/域名搜索，右键可编辑或删除；编辑窗底部以 tag 形式列出已添加的网站（点标签编辑、点 × 删除）。同时移除条目上的「关键词」属性（搜索靠名称/拼音/路径），并修复自绘小窗被主窗口遮挡、输入框文字未垂直居中的问题。自检 127 项。 |
@@ -405,9 +406,9 @@ Pure Win32 self-drawn UI · Zero NuGet packages · Zero reflection · **0% CPU w
 
 <p align="center">
   <img src="https://img.shields.io/badge/idle_CPU-0.000%25-brightgreen" alt="0.000% idle CPU" />
-  <img src="https://img.shields.io/badge/memory-15.2MB-brightgreen" alt="15.2 MB private memory" />
+  <img src="https://img.shields.io/badge/memory-13.9MB-brightgreen" alt="13.9 MB private memory" />
   <img src="https://img.shields.io/badge/NuGet_deps-0-brightgreen" alt="Zero NuGet dependencies" />
-  <img src="https://img.shields.io/badge/exe-12.1MB-blue" alt="12.1 MB single file" />
+  <img src="https://img.shields.io/badge/exe-3.8MB-blue" alt="3.8 MB NativeAOT executable" />
 </p>
 
 </div>
@@ -417,11 +418,11 @@ Pure Win32 self-drawn UI · Zero NuGet packages · Zero reflection · **0% CPU w
 MiniLaunch does exactly one thing, extremely well: **invoke → search → launch**.
 Press `Ctrl+Space`, type a few characters, hit `Enter`. Everything else is deliberately left out.
 
-- **Tiny memory footprint and near-zero resource usage.** This is the *first* design goal, not a later optimization: **0.000% CPU while idle** (measured: 0.0 ms of CPU time over a 10-second idle window), **15.2 MB private memory**, 423 handles, 15 threads, and **zero memory growth** over time. The window is hidden with `SW_HIDE` instead of being destroyed, there are **no timers and no polling loops**, and the icon cache is hard-capped at 64 HICONs. No WebView or Electron renderer processes.
+- **Tiny memory footprint and near-zero resource usage.** This is the *first* design goal, not a later optimization: **0.000% CPU while idle** (measured: 0.0 ms of CPU time over a 10-second idle window), **13.9 MB private memory**, 375 handles, 16 threads, and **zero memory growth** over time. The window is hidden with `SW_HIDE` instead of being destroyed, there are **no timers and no polling loops**, and the icon cache is hard-capped at 64 HICONs. No WebView or Electron renderer processes.
 - **Pure Win32, self-drawn UI.** No WinForms, no WPF, no WebView, no Electron. The search box is a native `EDIT` control subclassed with `SetWindowSubclass`; the result list is painted by hand with double-buffered GDI.
-- **Zero NuGet packages, zero reflection.** JSON is handled by `System.Text.Json` source generation (`JsonCtx`), so the app trims cleanly and is NativeAOT-friendly.
+- **Zero NuGet packages, zero reflection.** JSON is handled by `System.Text.Json` source generation (`JsonCtx`), so the app compiles cleanly with NativeAOT.
 - **Tiny resident footprint.** The window is hidden with `SW_HIDE` instead of being destroyed, there are no timers and no polling loops, and only 64 HICONs are kept in an LRU cache.
-- **Self-contained single file.** The published executable is roughly 12 MB and needs **no .NET installation** on the target machine.
+- **NativeAOT native executable.** The published executable is a **3.8 MB** native binary and needs **no .NET installation** on the target machine.
 
 ## Screenshots
 
@@ -452,13 +453,13 @@ Press `Ctrl+Space`, type a few characters, hit `Enter`. Everything else is delib
 | Metric | Measured |
 | --- | --- |
 | **Idle CPU usage** | **0.0 ms per 10 s (0.000% of one core)** |
-| **Private memory (resident)** | **15.2 MB** |
-| Working set (incl. shared runtime pages) | 50.6 MB — **zero growth** over 10 s |
-| Threads / Handles | 15 / 423 |
-| Executable size | **12.1 MB** (self-contained + trimmed, single file) |
+| **Private memory (resident)** | **13.9 MB** |
+| Working set (incl. shared runtime pages) | 43 MB — **zero growth** over 10 s |
+| Threads / Handles | 16 / 375 |
+| Executable size | **3.8 MB** (NativeAOT native single file) |
 | Headless process (self-test) | **1.3 MB** working set |
 
-> Measured on Windows 10/11 with the Release self-contained trimmed build.
+> Measured on Windows 10/11 with the Release NativeAOT build.
 > For reference, an Electron-based launcher typically sits at 150–300 MB resident — roughly **1/10 – 1/20** of MiniLaunch's private memory, with zero idle CPU.
 
 ## Build, test, publish
@@ -474,13 +475,13 @@ cd MiniLaunch && dotnet build
 # opaque square backdrop, so the corners are truly transparent)
 python tools/make_icon.py
 
-# publish a self-contained, trimmed single file (output: artifacts/publish/MiniLaunch/release_win-x64/)
-dotnet publish MiniLaunch/MiniLaunch.csproj -c Release -r win-x64 --self-contained \
-  -p:PublishSingleFile=true -p:PublishTrimmed=true
+# publish a NativeAOT native single file (output: artifacts/publish/MiniLaunch/release_win-x64/)
+# requires the MSVC linker (VS Build Tools) + Windows SDK; needs no -o
+cd MiniLaunch && dotnet publish MiniLaunch/MiniLaunch.csproj -c Release -r win-x64 --self-contained
 ```
 
 > All build output (obj/bin/publish) stays inside the repository under `artifacts/` (see the root `Directory.Build.props`), so no `-o` is needed.
-> Do **not** enable `PublishReadyToRun`: the single-file bundler rebuilds the host executable and drops the embedded icon resource.
+> `PublishAot=true` is set in the csproj: `dotnet build` stays a regular JIT build for debugging, only `dotnet publish` produces the native executable.
 
 ## Requirements
 

@@ -102,7 +102,7 @@ def main():
     title = argv[1] if len(argv) > 1 else "MiniLaunch " + tag
     files = argv[2:]
 
-    body = """Windows 极简启动器，单文件免安装（自包含 + 裁剪，约 11.8 MB）。
+    body = """Windows 极简启动器，原生 AOT 编译，单文件免安装（约 3.8 MB）。
 
 - `MiniLaunch.exe`：直接双击运行，无需安装 .NET
 - `MiniLaunch-<版本>-win-x64.zip`：同上打包

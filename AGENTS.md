@@ -14,21 +14,21 @@ Windows 桌面启动器（对标 uTools，只做「呼出 → 搜索 → 启动�
 ## 常用命令
 
 ```bash
-# 构建（Debug，JIT；本机无 MSVC，日常调试用这个）
+# 构建（Debug，JIT；日常调试用这个）
 cd MiniLaunch && dotnet build
 
 # 无头自检（必须全绿，退出码 0）——改代码后必跑
 ./artifacts/bin/MiniLaunch/debug/MiniLaunch.exe --selftest
 # 报告：会产生 selftest-report.txt（结论同时写 stdout 管道）
 
-# 发布单文件（自包含 + 裁剪，12MB 左右；不要开 R2R，见下方「应用图标」）
+# 发布单文件（NativeAOT 原生编译，约 3.8MB；csproj 已设 PublishAot=true）
+# 需要 VS Build Tools 的 MSVC 链接器 + Windows SDK（本机已装），CI 的 windows-latest 自带。
 # 根目录的 Directory.Build.props 设置了 ArtifactsPath：bin/obj/publish 全部落在
 # 仓库内的 artifacts\ 下（artifacts\bin|obj|publish\MiniLaunch\<config>[_<rid>]\）。
 # 所以 dotnet publish【不需要 -o】：不带 -o 就写进 artifacts\publish\MiniLaunch\release_win-x64\，
 # 仓库外不再产生任何目录。（早先的做法是发到仓库外的 E:\code\_tmp_publish 再拷回来——
 # 因为本仓库路径含中文，命令行传相对路径时中文段会被 shell 吞掉；现在根本不用传路径。）
-dotnet publish MiniLaunch/MiniLaunch.csproj -c Release -r win-x64 --self-contained \
-  -p:PublishSingleFile=true -p:PublishTrimmed=true
+dotnet publish MiniLaunch/MiniLaunch.csproj -c Release -r win-x64 --self-contained
 # 交付目录固定为仓库内 publish/win-x64（归档版本另建 publish/win-x64-<版本>）：
 cp artifacts/publish/MiniLaunch/release_win-x64/MiniLaunch.exe \
    artifacts/publish/MiniLaunch/release_win-x64/MiniLaunch.pdb \
@@ -57,7 +57,7 @@ python tools/rows.py C:\temp\shot.png
 ```
 
 发布时允许的唯一已知告警：`IL2008 System.Diagnostics.FileVersionInfo ... System.SR`（无害）。若新增裁剪告警，必须逐条核对是否因引入反射。
-NativeAOT（`publish-aot.cmd`）**尚未创建**，需先装 VC 工具链。
+发布走 NativeAOT（`PublishAot=true` 写在 csproj 里）：无需再传 `PublishSingleFile/PublishTrimmed`，也不开 R2R；产物是原生单文件 exe（约 3.8MB），Debug 构建仍是 JIT。
 
 ## 发版流程（Releases 页面放 exe，仓库正文不放二进制）
 
@@ -170,8 +170,8 @@ MiniLaunch/src/
 
 `MiniLaunch/app.ico` 为应用图标（生成脚本 `tools/make_icon.py`，见「应用图标」）。
 
-改动完成基线（2026-11-16 第二轮审查后实测）：`dotnet build` 0 警告 0 错误，`--selftest` **155 通过 / 0 失败**，退出码 0；
-发布版（单文件 + 裁剪）同样是 155 项全绿。
+改动完成基线（2026-11-17 实测）：`dotnet build` 0 警告 0 错误，`--selftest` **155 通过 / 0 失败**，退出码 0；
+发布版（NativeAOT 原生单文件）同样是 155 项全绿。
 
 ## 运行时数据
 

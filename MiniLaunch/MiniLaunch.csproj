@@ -22,6 +22,9 @@
     <EventSourceSupport>false</EventSourceSupport>
     <UseSystemResourceKeys>true</UseSystemResourceKeys>
     <SatelliteResourceLanguages>en</SatelliteResourceLanguages>
+    <!-- 发布走 NativeAOT：dotnet publish 直接产出原生 exe（约 3.8MB）；dotnet build 仍是常规 JIT，不受影响。
+         需要 VS Build Tools 的 MSVC 链接器 + Windows SDK。 -->
+    <PublishAot>true</PublishAot>
     <!-- 关闭 NU1608 等无关提示，保持构建干净 -->
     <MSBuildWarningsAsMessages />
   </PropertyGroup>
