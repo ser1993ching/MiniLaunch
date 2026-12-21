@@ -106,21 +106,6 @@ Delete `MiniLaunch.exe`. If you enabled auto-start, turn it off in the tray menu
 
 ---
 
-## Version history
-
-| Version | Highlights |
-| --- | --- |
-| **1.8** | Native AOT build: exe shrinks from 12.1 MB to **3.8 MB**, ~13.9 MB memory, still 0% idle CPU |
-| 1.7 | New app icon with clean rounded corners |
-| 1.6 | Reliability & UI fixes, folder shortcut tag list |
-| 1.5 | Website quick-access shortcuts |
-| 1.4 | Full pinyin search + usage-first ranking |
-| 1.3 / 1.2 / 1.1 / 1.0 | Initial public builds, folder shortcuts, search improvements |
-
-Full release notes for every version are on the Releases page.
-
----
-
 ## Build from source
 
 For contributors. Requires .NET 8 SDK, and for publishing: VS Build Tools (MSVC linker) + Windows SDK.
