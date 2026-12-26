@@ -198,6 +198,14 @@ public sealed class HotkeyDialog
             Win32.InvalidateRect(Hwnd, IntPtr.Zero, false);
             return;
         }
+        // 录到的键必须能经 Format → Parse 往返；否则 TrySetHotkey 会失败并误报「已被占用」。
+        string text = HotkeyParser.Format(mods, (uint)vk);
+        if (!HotkeyParser.Parse(text).ok)
+        {
+            _error = "不支持该按键，请换一个组合";
+            Win32.InvalidateRect(Hwnd, IntPtr.Zero, false);
+            return;
+        }
         _mods = mods;
         _vk = (uint)vk;
         _error = "";

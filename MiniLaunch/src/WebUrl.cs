@@ -84,6 +84,15 @@ public static class WebSites
             foreach (var w in list)
                 if (WebUrl.Normalize(w.Url).Equals(u, StringComparison.OrdinalIgnoreCase)) { target = w; break; }
         }
+        else
+        {
+            // 编辑已有条目时把网址改成另一条已存在的网址：合并掉另一条，
+            // 否则会出现两条同 URL 记录，之后按 URL 删除会一次删两条。
+            for (int i = list.Count - 1; i >= 0; i--)
+                if (!ReferenceEquals(list[i], target) &&
+                    WebUrl.Normalize(list[i].Url).Equals(u, StringComparison.OrdinalIgnoreCase))
+                    list.RemoveAt(i);
+        }
         if (target == null)
             list.Add(new WebSiteEntry { Name = nm, Url = u });
         else

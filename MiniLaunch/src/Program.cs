@@ -16,7 +16,7 @@ public static class Program
     static IconCache _icons = null!;
     static MainWindow? _win;
     /// <summary>扫描进行中标志；扫描期间又来的请求记在 _scanPending 里，扫完立刻再扫一轮。</summary>
-    static int _scanning, _scanPending;
+    static int _scanning, _scanPending, _scanForceUwp;
 
     /// <summary>热键是否注册成功（诊断用）。</summary>
     public static bool HotkeyOk { get; private set; }
@@ -72,14 +72,13 @@ public static class Program
 
         StartScan(false);
 
-        // 命名事件必须在**主线程**先建好再交给后台线程：
-        // 第二个实例 Set() 时若本进程还没 Create，信号会直接丢掉
-        // （表现为「双击 exe 没反应」一次，只能再双击一次）。
+        // 命名事件必须在**主线程**先建好：第二个实例 Set() 时若本进程还没 Create，信号会直接丢掉。
+        // 等待线程必须等 _win 建好之后再启动：AutoReset 事件一旦被 WaitOne 消费，
+        // 若此时 _win 还是 null，信号就被丢弃（表现为「双击 exe 没反应」一次）。
         var showEvent = CreateShowEvent();
+        _win = MainWindow.Create(_cfg, _search, _icons, OnLaunch, () => StartScan(true), AddFiles);
         var signalThread = new Thread(() => WaitShowSignal(showEvent)) { IsBackground = true };
         signalThread.Start();
-
-        _win = MainWindow.Create(_cfg, _search, _icons, OnLaunch, () => StartScan(true), AddFiles);
 
         // 图标后台提取完成 → 通知 UI 线程重绘（不在 WM_PAINT 里同步取图标）
         _icons.OnIconReady = () =>
@@ -245,42 +244,63 @@ public static class Program
             _usage.Bump(e.UniqueKey);
             ConfigStore.SaveUsage(_usage);
             ThreadPool.QueueUserWorkItem(_ => Launcher.Run(e, runAs));
+            _win?.HideWin();
+            return;
         }
-        else if (Launcher.Run(e, false))
+        if (Launcher.Run(e, false))
         {
             _usage.Bump(e.UniqueKey);
             ConfigStore.SaveUsage(_usage);
+            _win?.HideWin();
         }
-        _win?.HideWin();
+        else
+        {
+            // 启动失败时保留窗口并提示，而不是静默隐藏让用户以为已经打开
+            Tray.Notify("启动失败", $"无法启动：{e.Name}");
+        }
     }
 
-    public static void StartScan(bool foreground)
+    public static void StartScan(bool foreground, bool forceUwp = false)
     {
         // 扫描进行中又来一次请求（新增 / 删除 / 改名 / 拖放都会走这里）：**不能直接丢弃**。
         // 正在跑的扫描用的是它开始时的配置快照，丢弃请求的后果是：
         //   · 刚加的条目不会出现在列表里（要重启才看得到）；
         //   · 刚删的条目被旧快照 publish 回去（删了还在、还能回车启动）。
         // 改成记账，扫完立刻再扫一轮。
-        if (Interlocked.CompareExchange(ref _scanning, 1, 0) != 0)
-        {
-            Interlocked.Exchange(ref _scanPending, 1);
-            return;
-        }
+        if (forceUwp) Interlocked.Exchange(ref _scanForceUwp, 1);
+        Interlocked.Exchange(ref _scanPending, 1);
+        if (Interlocked.CompareExchange(ref _scanning, 1, 0) != 0) return;
 
         var t = new Thread(() =>
         {
+            bool owns = true;
             try
             {
-                do
+                while (true)
                 {
                     Interlocked.Exchange(ref _scanPending, 0);
-                    try { DoScan(); }
+                    bool force = Interlocked.Exchange(ref _scanForceUwp, 0) != 0;
+                    try { DoScan(force); }
                     // 兑底：扫描线程的任何异常都不能带崩进程（列出错误便于诊断）
-                    catch (Exception ex) { NativeOut.WriteLine("扫描线程异常: " + ex.GetType().Name + ": " + ex.Message); }
+                    catch (Exception ex) { try { NativeOut.WriteLine("扫描线程异常: " + ex.GetType().Name + ": " + ex.Message); } catch { } }
+                    // 先释放所有权再检查 pending：避免「判 0 之后、置 0 之前」到达的请求被吞掉。
+                    Interlocked.Exchange(ref _scanning, 0);
+                    owns = false;
+                    if (Volatile.Read(ref _scanPending) == 0) break;
+                    // 还有待处理的请求：抢回扫描权；若已被别的 StartScan 抢走，交给它扫
+                    if (Interlocked.CompareExchange(ref _scanning, 1, 0) != 0) break;
+                    owns = true;
                 }
-                while (Volatile.Read(ref _scanPending) != 0);
             }
-            finally { Interlocked.Exchange(ref _scanning, 0); }
+            finally
+            {
+                if (owns)
+                {
+                    Interlocked.Exchange(ref _scanning, 0);
+                    // 兜底：若异常逃出循环期间又来了重扫请求，补扫一轮
+                    if (Volatile.Read(ref _scanPending) != 0) StartScan(false);
+                }
+            }
         })
         {
             IsBackground = true,
@@ -289,7 +309,7 @@ public static class Program
         t.Start();
     }
 
-    static void DoScan()
+    static void DoScan(bool forceUwp)
     {
         // 第一阶段（快，约 30ms）：自定义 + 网站 + 开始菜单 + 注册表 → 先发布，窗口不必等 UWP
         var custom = Scanners.ScanCustom(_cfg);
@@ -302,7 +322,7 @@ public static class Program
         // 开机自启常驻时窗口可能永远不显示——此前用 FirstShown.Wait() 无限阻塞，
         // 结果是 UWP 应用永远扫不到、永远搜不出来。现在最多等 3 秒就照常扫。
         try { FirstShown.Wait(TimeSpan.FromSeconds(3)); } catch { }
-        var uwp = Scanners.ScanUwp(false);
+        var uwp = Scanners.ScanUwp(forceUwp);
         PublishEntries(custom, sm, reg, uwp, web, final: true);
         UwpScanned = true;
         WriteAutoStartReport();   // UWP 状态已定，诊断报告重写一遍（否则永远是「尚未完成」）
@@ -341,31 +361,40 @@ public static class Program
     public static void AddFiles(string[] files)
     {
         bool added = false;
-        foreach (var f in files)
+        lock (_cfg)
         {
-            string ext = Path.GetExtension(f).ToLowerInvariant();
-            bool isDir = Directory.Exists(f);
-            if (ext != ".exe" && ext != ".lnk" && ext != ".url" && !isDir) continue;
-            // 去重：重复拖入同一文件不应在 config.json 里累积重复条目
-            if (_cfg.Custom.Any(c => c.Path.Equals(f, StringComparison.OrdinalIgnoreCase))) continue;
-            string name = Path.GetFileNameWithoutExtension(f);
-            if (ext == ".exe")
+            foreach (var f in files)
             {
-                try
+                string ext = Path.GetExtension(f).ToLowerInvariant();
+                bool isDir = Directory.Exists(f);
+                if (ext != ".exe" && ext != ".lnk" && ext != ".url" && !isDir) continue;
+                // 去重：重复拖入同一文件不应在 config.json 里累积重复条目
+                if (_cfg.Custom.Any(c => c.Path.Equals(f, StringComparison.OrdinalIgnoreCase))) continue;
+                string name = DropName(f, isDir);
+                if (ext == ".exe")
                 {
-                    var fi = FileVersionInfo.GetVersionInfo(f);
-                    if (!string.IsNullOrEmpty(fi.FileDescription)) name = fi.FileDescription;
+                    try
+                    {
+                        var fi = FileVersionInfo.GetVersionInfo(f);
+                        if (!string.IsNullOrEmpty(fi.FileDescription)) name = fi.FileDescription;
+                    }
+                    catch { }
                 }
-                catch { }
+                _cfg.Custom.Add(new CustomEntry { Name = name, Path = f, IsFolder = isDir });
+                added = true;
             }
-            _cfg.Custom.Add(new CustomEntry { Name = name, Path = f, IsFolder = isDir });
-            added = true;
+            if (added) ConfigStore.SaveConfig(_cfg);
         }
-        if (added)
-        {
-            ConfigStore.SaveConfig(_cfg);
-            StartScan(true);
-        }
+        if (added) StartScan(true);
+    }
+
+    /// <summary>拖入条目的默认显示名：目录保留完整目录名（node.js / v1.2 不能被当成扩展名截掉）。</summary>
+    internal static string DropName(string f, bool isDir)
+    {
+        string name = isDir
+            ? Path.GetFileName(f.TrimEnd('\\', '/'))
+            : Path.GetFileNameWithoutExtension(f);
+        return name.Length > 0 ? name : f;
     }
 
     // ================= 文件夹快捷入口 =================
@@ -389,7 +418,9 @@ public static class Program
     public static List<CustomEntry> FolderEntries()
     {
         var list = new List<CustomEntry>();
-        foreach (var c in _cfg.Custom)
+        CustomEntry[] items;
+        lock (_cfg) items = _cfg.Custom.ToArray();
+        foreach (var c in items)
         {
             if (string.IsNullOrWhiteSpace(c.Path)) continue;
             bool isFolder;
@@ -405,9 +436,13 @@ public static class Program
     public static void RemoveFolder(string path)
     {
         if (string.IsNullOrEmpty(path)) return;
-        int n = _cfg.Custom.RemoveAll(c => c.Path.Equals(path, StringComparison.OrdinalIgnoreCase));
-        if (n == 0) return;
-        ConfigStore.SaveConfig(_cfg);
+        int n;
+        lock (_cfg)
+        {
+            n = _cfg.Custom.RemoveAll(c => c.Path.Equals(path, StringComparison.OrdinalIgnoreCase));
+            if (n == 0) return;
+            ConfigStore.SaveConfig(_cfg);
+        }
         StartScan(true);
     }
 
@@ -427,18 +462,21 @@ public static class Program
     {
         path = path.Trim();
         if (path.Length == 0) return false;
-        bool changed = false;
-        foreach (var c in _cfg.Custom)
+        lock (_cfg)
         {
-            if (!c.Path.Equals(path, StringComparison.OrdinalIgnoreCase)) continue;
-            c.Name = name;
-            c.IsFolder = true;
-            changed = true;
-            break;
+            bool changed = false;
+            foreach (var c in _cfg.Custom)
+            {
+                if (!c.Path.Equals(path, StringComparison.OrdinalIgnoreCase)) continue;
+                c.Name = name;
+                c.IsFolder = true;
+                changed = true;
+                break;
+            }
+            if (!changed)
+                _cfg.Custom.Add(new CustomEntry { Name = name, Path = path, IsFolder = true });
+            ConfigStore.SaveConfig(_cfg);
         }
-        if (!changed)
-            _cfg.Custom.Add(new CustomEntry { Name = name, Path = path, IsFolder = true });
-        ConfigStore.SaveConfig(_cfg);
         StartScan(true);
         return true;
     }
@@ -448,18 +486,24 @@ public static class Program
     {
         NameDialog.Show("重命名", e.DisplayPath, e.Name, (name, _) =>
         {
-            foreach (var c in _cfg.Custom)
+            bool renamed = false;
+            lock (_cfg)
             {
-                if (!c.Path.Equals(e.LaunchPath, StringComparison.OrdinalIgnoreCase)) continue;
-                c.Name = name;
-                ConfigStore.SaveConfig(_cfg);
-                // 用量键是「来源:小写名」：改名会让历史用量换键 → 排序立刻跌到谷底。
-                // 把旧键的记录搬到新键上，改名不影响「常用」排序。
-                MigrateUsageKey(e.UniqueKey, EntrySource.Custom + ":" + Entry.NormName(name));
-                StartScan(true);
-                return true;
+                foreach (var c in _cfg.Custom)
+                {
+                    if (!c.Path.Equals(e.LaunchPath, StringComparison.OrdinalIgnoreCase)) continue;
+                    c.Name = name;
+                    ConfigStore.SaveConfig(_cfg);
+                    renamed = true;
+                    break;
+                }
             }
-            return false;
+            if (!renamed) return false;
+            // 用量键是「来源:小写名」：改名会让历史用量换键 → 排序立刻跌到谷底。
+            // 把旧键的记录搬到新键上，改名不影响「常用」排序。
+            MigrateUsageKey(e.UniqueKey, EntrySource.Custom + ":" + Entry.NormName(name));
+            StartScan(true);
+            return true;
         });
     }
 
@@ -476,17 +520,26 @@ public static class Program
     {
         if (WebDialog.IsOpen) return;
         WebDialog.Show("添加网站", "", "",
-            () => _cfg.Websites ??= new List<WebSiteEntry>(),
+            WebsiteSnapshot,
             (name, url, target) => AddWebSite(name, url, target),
             url => RemoveWebSite(url));
+    }
+
+    /// <summary>网站列表快照（UI 线程读；扫描线程只读快照，不会并发改列表）。</summary>
+    static List<WebSiteEntry> WebsiteSnapshot()
+    {
+        lock (_cfg) return new List<WebSiteEntry>(_cfg.Websites ??= new List<WebSiteEntry>());
     }
 
     /// <summary>新增（或更新）一个网站快捷入口。oldUrl 非空时表示「编辑」该条目。</summary>
     public static bool AddWebSite(string name, string url, string oldUrl = "")
     {
-        _cfg.Websites ??= new List<WebSiteEntry>();
-        if (!WebSites.Upsert(_cfg.Websites, name, url, oldUrl)) return false;
-        ConfigStore.SaveConfig(_cfg);
+        lock (_cfg)
+        {
+            _cfg.Websites ??= new List<WebSiteEntry>();
+            if (!WebSites.Upsert(_cfg.Websites, name, url, oldUrl)) return false;
+            ConfigStore.SaveConfig(_cfg);
+        }
         StartScan(true);
         return true;
     }
@@ -496,7 +549,7 @@ public static class Program
     {
         if (!e.IsWeb) return;
         WebDialog.Show("编辑网站", e.Name, e.LaunchPath,
-            () => _cfg.Websites ??= new List<WebSiteEntry>(),
+            WebsiteSnapshot,
             (name, url, target) => AddWebSite(name, url,
                 string.IsNullOrEmpty(target) ? e.LaunchPath : target),
             url => RemoveWebSite(url));
@@ -505,9 +558,12 @@ public static class Program
     /// <summary>删除一个网站快捷入口（右键菜单「删除网站」）。</summary>
     public static void RemoveWebSite(string url)
     {
-        _cfg.Websites ??= new List<WebSiteEntry>();
-        WebSites.Remove(_cfg.Websites, url);
-        ConfigStore.SaveConfig(_cfg);
+        lock (_cfg)
+        {
+            _cfg.Websites ??= new List<WebSiteEntry>();
+            WebSites.Remove(_cfg.Websites, url);
+            ConfigStore.SaveConfig(_cfg);
+        }
         StartScan(true);
     }
 
@@ -685,6 +741,7 @@ public static class Program
             return false;
         }
         _cfg.Hotkey = text;
+        HotkeyOk = true;
         ConfigStore.SaveConfig(_cfg);
         _win.RequestRepaint();
         Tray.Notify("热键已更新", text);
@@ -703,8 +760,15 @@ public static class Program
         if (_win == null) return;
         Win32.UnregisterHotKey(_win.Hwnd, 1);
         var (mods, vk, ok) = HotkeyParser.Parse(_cfg.Hotkey);
-        if (ok) Win32.RegisterHotKey(_win.Hwnd, 1, mods | Win32.MOD_NOREPEAT, vk);
-        else Tray.Notify("热键配置无效", $"config.json 中的 \"{_cfg.Hotkey}\" 无法解析，请在托盘菜单重新设置。");
+        if (!ok)
+        {
+            HotkeyOk = false;
+            Tray.Notify("热键配置无效", $"config.json 中的 \"{_cfg.Hotkey}\" 无法解析，请在托盘菜单重新设置。");
+            return;
+        }
+        HotkeyOk = Win32.RegisterHotKey(_win.Hwnd, 1, mods | Win32.MOD_NOREPEAT, vk);
+        if (!HotkeyOk)
+            Tray.Notify("热键注册失败", $"“{_cfg.Hotkey}”可能被其他程序占用，右键托盘图标可重新设置。");
     }
 
     public static void OpenConfig()

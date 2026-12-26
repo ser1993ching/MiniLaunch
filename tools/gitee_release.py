@@ -23,10 +23,32 @@ REPO = "yangwei01/mini-launch"
 BASE = "https://gitee.com/api/v5"
 
 
-def get_token():
-    for i, a in enumerate(sys.argv):
-        if a == "--token" and i + 1 < len(sys.argv):
-            return sys.argv[i + 1]
+def parse_args(argv):
+    """拆出位置参数与 --token 值（--token 的值不能混进 tag/title/files）。"""
+    positional = []
+    token = None
+    i = 0
+    while i < len(argv):
+        a = argv[i]
+        if a == "--token" and i + 1 < len(argv):
+            token = argv[i + 1]
+            i += 2
+            continue
+        if a.startswith("--token="):
+            token = a.split("=", 1)[1]
+            i += 1
+            continue
+        if a.startswith("--"):
+            i += 1
+            continue
+        positional.append(a)
+        i += 1
+    return positional, token
+
+
+def get_token(cli_token=None):
+    if cli_token:
+        return cli_token.strip()
     env = os.environ.get("GITEE_TOKEN")
     if env:
         return env.strip()
@@ -94,8 +116,8 @@ def upload_asset(token, release_id, path, name):
 
 
 def main():
-    argv = [a for a in sys.argv[1:] if not a.startswith("--")]
-    token = get_token()
+    argv, cli_token = parse_args(sys.argv[1:])
+    token = get_token(cli_token)
     if not token:
         raise SystemExit("没有找到 Gitee 令牌：设置环境变量 GITEE_TOKEN 后重试")
     tag = argv[0] if len(argv) > 0 else "1.1"

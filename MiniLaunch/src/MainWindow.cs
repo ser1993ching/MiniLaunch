@@ -622,24 +622,39 @@ public sealed class MainWindow
         }
     }
 
-    /// <summary>取父目录；根目录（如 C:\）没有父目录，返回 null。</summary>
-    static string? ParentDir(string path)
+    /// <summary>取父目录；根目录（如 C:\）与 UNC 共享根（\\server\share）没有父目录，返回 null。</summary>
+    internal static string? ParentDir(string path)
     {
         try
         {
             string p = path.Trim().TrimEnd('\\');
+            if (p.Length == 0) return null;
+            if (p.StartsWith(@"\\", StringComparison.Ordinal))
+            {
+                // \\server\share\dir → \\server\share；\\server\share 本身没有父目录
+                int sep = p.IndexOf('\\', 2);
+                if (sep < 0) return null;
+                int sep2 = p.IndexOf('\\', sep + 1);
+                return sep2 < 0 ? null : p.Substring(0, sep2);
+            }
             int i = p.LastIndexOf('\\');
             if (i <= 0) return null;
-            return p.Substring(0, i);
+            string parent = p.Substring(0, i);
+            // C:\foo 的父目录是 C:\，不是 C:（C: 表示「C 盘当前目录」，会打开错误位置）
+            if (parent.Length == 2 && parent[1] == ':') return parent + "\\";
+            return parent;
         }
         catch { return null; }
     }
 
     void RemoveCustom(Entry e)
     {
-        _cfg.Custom.RemoveAll(c =>
-            c.Path.Equals(e.LaunchPath, StringComparison.OrdinalIgnoreCase) && c.Name == e.Name);
-        ConfigStore.SaveConfig(_cfg);
+        lock (_cfg)
+        {
+            _cfg.Custom.RemoveAll(c =>
+                c.Path.Equals(e.LaunchPath, StringComparison.OrdinalIgnoreCase) && c.Name == e.Name);
+            ConfigStore.SaveConfig(_cfg);
+        }
         _rescan();
     }
 

@@ -127,6 +127,21 @@ public static class SelfTest
         var (badOk, _) = AutoStart.InstallLocal("C:/nonexistent/x.exe", tmpDir);
         Check(!badOk, "安装到本地：源文件不存在时拒绝安装");
 
+        // 未加引号且含空格的路径（手改注册表常见）：整串/带参数都要能解析出 exe
+        string spaceDir = Path.Combine(Path.GetTempPath(), "MiniLaunch-space-" + Guid.NewGuid().ToString("N")[..6]);
+        try
+        {
+            Directory.CreateDirectory(spaceDir);
+            string spaceExe = Path.Combine(spaceDir, "My App.exe");
+            File.WriteAllText(spaceExe, "x");
+            Check(AutoStart.ParseExeFromCommand(spaceExe) == spaceExe,
+                "自启命令行解析：未加引号含空格路径", AutoStart.ParseExeFromCommand(spaceExe) ?? "null");
+            Check(AutoStart.ParseExeFromCommand(spaceExe + " --flag") == spaceExe,
+                "自启命令行解析：未加引号含空格路径+参数", AutoStart.ParseExeFromCommand(spaceExe + " --flag") ?? "null");
+        }
+        catch (Exception ex) { Check(false, "自启命令行解析：未加引号含空格路径", ex.Message); }
+        finally { try { Directory.Delete(spaceDir, true); } catch { } }
+
         // ---- 1b. 默认热键 = Ctrl+Space，且可自定义（Format/Parse 往返）----
         var def = new AppConfig();
         Check(def.Hotkey == "Ctrl+Space", "默认热键为 Ctrl+Space", def.Hotkey);
@@ -138,6 +153,20 @@ public static class SelfTest
         var (cm, cv, cok) = HotkeyParser.Parse("Ctrl+Alt+F8");
         Check(cok && HotkeyParser.Format(cm, cv) == "Ctrl+Alt+F8", "热键格式化往返 Ctrl+Alt+F8",
             HotkeyParser.Format(cm, cv));
+        // 扩展键/功能键：Format 与 Parse 必须能往返（以前方向键被命名成 Num 4，且 Parse 不认）
+        Check(HotkeyParser.VkName(0x24) == "Home" && HotkeyParser.VkName(0x21) == "PageUp"
+              && HotkeyParser.VkName(0x25) == "Left",
+            "热键键名：扩展键不再退化成小键盘数字",
+            $"Home={HotkeyParser.VkName(0x24)} PageUp={HotkeyParser.VkName(0x21)} Left={HotkeyParser.VkName(0x25)}");
+        foreach (var key in new[] { "Ctrl+Left", "Ctrl+PageUp", "Ctrl+PageDown", "Ctrl+Home", "Ctrl+End",
+                     "Ctrl+Insert", "Ctrl+Delete", "Ctrl+Backspace", "Ctrl+Num4", "Ctrl+Semicolon", "Ctrl+Minus", "Ctrl+F24" })
+        {
+            var (km, kv, kok) = HotkeyParser.Parse(key);
+            Check(kok && HotkeyParser.Format(km, kv) == key, "热键格式化往返 " + key,
+                kok ? HotkeyParser.Format(km, kv) : "parse failed");
+        }
+        Check(HotkeyParser.Parse("Ctrl+Page Up").ok && HotkeyParser.Parse("Ctrl+Num 4").ok,
+            "热键解析：带空格的键名别名（Page Up / Num 4）");
         Check(HotkeyParser.IsModifierKey(Win32.VK_CONTROL) && !HotkeyParser.IsModifierKey(0x41),
             "修饰键识别");
         // 回归：Alt+F4 是标准关闭手势，录制窗不能把它当成组合键录进去（否则热键被静默改写）
@@ -206,6 +235,40 @@ public static class SelfTest
             ConfigStore.SaveUsage(usage);   // 恢复测试数据
         }
 
+        // ---- 2d2. usage.json 写坏（Recs=null / 值为 null）时不能崩 UI 线程 ----
+        File.WriteAllText(Paths.UsagePath, "{\"Recs\":null}");
+        var uNull = ConfigStore.LoadUsage();
+        bool uNullOk = uNull.Recs != null;
+        try { uNull.TryGet("x", out _); uNull.Bump("x"); } catch { uNullOk = false; }
+        Check(uNullOk && uNull.TryGet("x", out var ux) && ux != null && ux.Count == 1,
+            "用量库 Recs=null 时自动洗净且可读写");
+        File.WriteAllText(Paths.UsagePath, "{\"Recs\":{\"x\":null}}");
+        var uNullVal = ConfigStore.LoadUsage();
+        bool uNullValOk = true;
+        try { uNullVal.PruneTo(new HashSet<string>(), DateTime.UtcNow.Ticks); uNullVal.Bump("x"); } catch { uNullValOk = false; }
+        Check(uNullValOk && uNullVal.TryGet("x", out var ux2) && ux2 != null && ux2.Count == 1,
+            "用量库 null 值自动洗净且 Bump 不崩");
+        ConfigStore.SaveUsage(usage);
+
+        // ---- 2d3. 原子写：并发写同一路径不能互相覆盖/抛异常（临时文件名唯一）----
+        string atomicPath = Path.Combine(Paths.Dir, "atomic-test.json");
+        bool atomicOk = true;
+        try
+        {
+            var tasks = new List<Task>();
+            for (int i = 0; i < 16; i++)
+            {
+                int n = i;
+                tasks.Add(Task.Run(() => ConfigStore.SaveAtomic(atomicPath, "{\"n\":" + n + "}")));
+            }
+            Task.WaitAll(tasks.ToArray());
+            string final = File.ReadAllText(atomicPath);
+            atomicOk = final.StartsWith("{\"n\":", StringComparison.Ordinal) && final.EndsWith("}", StringComparison.Ordinal);
+        }
+        catch { atomicOk = false; }
+        Check(atomicOk, "原子写：并发写同一路径不互相覆盖/不抛异常");
+        try { File.Delete(atomicPath); } catch { }
+
         // ---- 2e. 用户手改 config.json 写成 "Custom": null 时不能 NRE ----
         File.WriteAllText(Paths.ConfigPath, "{\"Hotkey\":\"Ctrl+Space\",\"Custom\":null}");
         var cfgNull = ConfigStore.LoadConfig();
@@ -232,6 +295,15 @@ public static class SelfTest
         catch { noNre = false; }
         Check(noNre, "洗净后的条目可用于 Path.Equals 系列操作（不 NRE）");
         Check(cfgDirty.Hotkey == HotkeyParser.DefaultHotkey, "配置 Hotkey=null 时回落到默认热键", cfgDirty.Hotkey);
+
+        // ---- 2e3. 配置数组里混进 null 元素：剔除而不是整份配置回退默认 ----
+        File.WriteAllText(Paths.ConfigPath,
+            "{\"Hotkey\":\"Ctrl+Alt+P\",\"Custom\":[null,{\"Name\":\"x\",\"Path\":\"y\"}]," +
+            "\"Websites\":[null,{\"Name\":\"百度\",\"Url\":\"www.baidu.com\"}]}");
+        var cfgNullElem = ConfigStore.LoadConfig();
+        Check(cfgNullElem.Hotkey == "Ctrl+Alt+P" && cfgNullElem.Custom.Count == 1 && cfgNullElem.Websites.Count == 1,
+            "配置数组含 null 元素时剔除而不丢配置",
+            $"hotkey={cfgNullElem.Hotkey} custom={cfgNullElem.Custom.Count} web={cfgNullElem.Websites.Count}");
 
         // ---- 2b. 文件夹快捷入口：配置字段 / 旧配置兼容 / 扫描识别 ----
         string folderDir = Path.Combine(Path.GetTempPath(), "MiniLaunch-folder-" + Guid.NewGuid().ToString("N")[..6]);
@@ -266,6 +338,16 @@ public static class SelfTest
                 "文件夹条目字段完整（名称/路径）");
             Check(fEntry != null && fEntry.IconRef == folderDir, "文件夹条目图标来源为目录本身");
             Check(fEntries.Any(e => !e.IsFolder && e.Name == "记事本"), "普通程序条目不被误判为文件夹");
+
+            // 目录名带点（node.js / v1.2）不能被当成扩展名截掉；拖入与空名配置都要保留完整目录名
+            string dotDir = Path.Combine(folderDir, "node.js");
+            Directory.CreateDirectory(dotDir);
+            var cfgDot = new AppConfig { Custom = { new CustomEntry { Name = "", Path = dotDir, IsFolder = true } } };
+            var dotEntries = Scanners.ScanCustom(cfgDot);
+            Check(dotEntries.Count == 1 && dotEntries[0].Name == "node.js",
+                "空名文件夹条目保留完整目录名（node.js）", dotEntries.Count > 0 ? dotEntries[0].Name : "none");
+            Check(Program.DropName(dotDir, true) == "node.js" && Program.DropName(@"C:\x\app.exe", false) == "app",
+                "拖入条目默认名：目录保留点号、程序去扩展名");
 
             // 空查询：文件夹不再无条件置顶（用户配了 4~5 个文件夹时会占满首屏、把常用程序挤下去），
             // 改为「次数相同时文件夹优先」——这里用空用量库（两边次数都是 0）验证次级键生效。
@@ -477,6 +559,15 @@ public static class SelfTest
         Check(WebSites.Remove(wsList, "https://www.baidu.com") && wsList.Count == 1, "按网址删除网站条目");
         Check(!WebSites.Remove(wsList, "https://www.baidu.com"), "删除不存在的网址返回 false");
 
+        // 编辑已有条目时改成另一条已存在的网址：合并重复，避免之后按 URL 删除一次删两条
+        var wsDup = new List<WebSiteEntry>();
+        WebSites.Upsert(wsDup, "百度", "www.baidu.com");
+        WebSites.Upsert(wsDup, "淘宝", "www.taobao.com");
+        bool dupOk = WebSites.Upsert(wsDup, "淘宝商城", "https://www.baidu.com", "https://www.taobao.com");
+        Check(dupOk && wsDup.Count == 1 && wsDup[0].Name == "淘宝商城" && wsDup[0].Url == "https://www.baidu.com",
+            "编辑网站为已存在网址时合并重复条目",
+            $"count={wsDup.Count} name={(wsDup.Count > 0 ? wsDup[0].Name : "")}");
+
         // ---- 3. 拼音：手工别名 + GB2312 全字集通用拼音表 ----
         Check(Pinyin.Expand("微信").Contains("wx"), "拼音别名 微信→wx");
         Check(Pinyin.Expand("企业微信").Contains("qywx"), "拼音别名 企业微信→qywx");
@@ -527,6 +618,18 @@ public static class SelfTest
         Check(reg.Count > 0, "注册表扫描有条目", $"count={reg.Count}");
         Check(reg.All(e => !e.Name.ToLowerInvariant().Contains("redistributable")), "注册表过滤运行库噪声");
         Check(reg.All(e => File.Exists(e.LaunchPath)), "注册表条目目标存在");
+
+        // DisplayIcon 常见写法 "C:\Program Files\App\app.exe",0：先拆索引再 Trim 引号
+        int diIdx = 0;
+        string diPath = Scanners.ParseDisplayIcon("\"C:\\Program Files\\App\\app.exe\",0", ref diIdx);
+        Check(diPath == @"C:\Program Files\App\app.exe" && diIdx == 0,
+            "注册表 DisplayIcon：带引号+索引解析", diPath);
+        int diIdx2 = 0;
+        string diPath2 = Scanners.ParseDisplayIcon("\"C:\\Program Files\\App\\app.exe\"", ref diIdx2);
+        Check(diPath2 == @"C:\Program Files\App\app.exe", "注册表 DisplayIcon：仅带引号解析", diPath2);
+        int diIdx3 = 0;
+        string diPath3 = Scanners.ParseDisplayIcon(@"C:\App\app.exe,-3", ref diIdx3);
+        Check(diPath3 == @"C:\App\app.exe" && diIdx3 == -3, "注册表 DisplayIcon：负索引解析", diPath3);
 
         // ---- 6. 扫描器：UWP（powershell 可能不可用，容错） ----
         int uwpCount = 0;
@@ -713,5 +816,13 @@ public static class SelfTest
         Win32.SendMessageW(mw.Hwnd, Win32.WM_CLOSE, IntPtr.Zero, IntPtr.Zero);
         Check(Win32.IsWindow(mw.Hwnd), "主窗口收到 WM_CLOSE 只隐藏、不销毁");
         Win32.DestroyWindow(mw.Hwnd);
+
+        // 父目录：根目录下一级要返回 C:\（不是 C:），UNC 共享根没有父目录
+        Check(MainWindow.ParentDir(@"C:\foo") == @"C:\", "父目录：根目录下一级返回 C:\\",
+            MainWindow.ParentDir(@"C:\foo") ?? "null");
+        Check(MainWindow.ParentDir(@"C:\foo\bar") == @"C:\foo", "父目录：普通子目录");
+        Check(MainWindow.ParentDir(@"C:\") == null, "父目录：盘符根返回 null");
+        Check(MainWindow.ParentDir(@"\\server\share") == null, "父目录：UNC 共享根返回 null");
+        Check(MainWindow.ParentDir(@"\\server\share\dir") == @"\\server\share", "父目录：UNC 子目录");
     }
 }

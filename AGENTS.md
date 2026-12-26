@@ -1,4 +1,4 @@
-﻿# AGENTS.md — MiniLaunch 极简启动器
+# AGENTS.md — MiniLaunch 极简启动器
 
 Windows 桌面启动器（对标 uTools，只做「呼出 → 搜索 → 启动」）。**核心非功能需求是常驻内存极小**（隐藏状态 ≤ 60MB，AOT 后 ≤ 30MB），任何改动不得破坏这一点。
 
@@ -14,8 +14,8 @@ Windows 桌面启动器（对标 uTools，只做「呼出 → 搜索 → 启动�
 ## 常用命令
 
 ```bash
-# 构建（Debug，JIT；日常调试用这个）
-cd MiniLaunch && dotnet build
+# 构建（Debug，JIT；日常调试用这个；在仓库根目录执行）
+dotnet build MiniLaunch/MiniLaunch.csproj
 
 # 无头自检（必须全绿，退出码 0）——改代码后必跑
 ./artifacts/bin/MiniLaunch/debug/MiniLaunch.exe --selftest
@@ -33,7 +33,7 @@ dotnet publish MiniLaunch/MiniLaunch.csproj -c Release -r win-x64 --self-contain
 cp artifacts/publish/MiniLaunch/release_win-x64/MiniLaunch.exe \
    artifacts/publish/MiniLaunch/release_win-x64/MiniLaunch.pdb \
    "/e/code/启动器/publish/win-x64/"
-# 发布后必须核对：./MiniLaunch.exe --selftest 应显示 155 项通过（拿到旧产物会显示 127/70/60/45/38）
+# 发布后必须核对：./MiniLaunch.exe --selftest 应显示 186 项通过（拿到旧产物会显示 155/127/70/60/45/38）
 ```
 
 开发辅助（仅调试用，发布不包含）：
@@ -170,8 +170,8 @@ MiniLaunch/src/
 
 `MiniLaunch/app.ico` 为应用图标（生成脚本 `tools/make_icon.py`，见「应用图标」）。
 
-改动完成基线（2026-11-17 实测）：`dotnet build` 0 警告 0 错误，`--selftest` **155 通过 / 0 失败**，退出码 0；
-发布版（NativeAOT 原生单文件）同样是 155 项全绿。
+改动完成基线（2026-12-25 实测）：`dotnet build` 0 警告 0 错误，`--selftest` **186 通过 / 0 失败**，退出码 0；
+发布版（NativeAOT 原生单文件）同样是 186 项全绿。
 
 ## 运行时数据
 
@@ -283,7 +283,7 @@ _footerY/_footerH   底部快捷键栏（38）
 ## 工作方式约定
 
 - 先读 `方案.md` / `详细计划.md` / `审查记录.md` 再动结构性代码；功能裁剪清单在 `方案.md` 第八节（插件/剪贴板/截图/同步等**明确不做**）。
-- 改动完成的标准：`dotnet build` 0 警告 0 错误 + `--selftest` 全绿（当前基线 155 项通过）。新增能力时同步加断言到 `SelfTest.cs`。
+- 改动完成的标准：`dotnet build` 0 警告 0 错误 + `--selftest` 全绿（当前基线 186 项通过）。新增能力时同步加断言到 `SelfTest.cs`。
 - 提交后会自动推送到 GitHub 和 Gitee（全局 git hook，见 `tools/install-autopush-hook.sh`）：
   每次 `git commit` 触发 `post-commit` → 逐个检查 **github.com / gitee.com** 的远端，
   先判断平台上**是否已创建对应仓库**（GitHub 走 `api.github.com`，Gitee 走 `gitee.com/api/v5`），

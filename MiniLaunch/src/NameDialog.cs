@@ -116,6 +116,7 @@ public sealed class NameDialog
         _h = HeightFor(_folderProvider != null, scale);
         _pad = Scale(22);
         _fieldH = Scale(32);   // 输入框高度（含 1px 描边）
+        _tags = null;          // 尺寸/DPI 变了，标签命中区要重算（与 WebDialog 一致）
     }
 
     int Scale(int v) => (int)Math.Round(v * _scale);
@@ -544,11 +545,11 @@ public sealed class NameDialog
             if (vk == Win32.VK_RETURN) { self.Commit(); return IntPtr.Zero; }
             if (vk == Win32.VK_ESCAPE) { self.Close(); return IntPtr.Zero; }
         }
-        // Enter / Esc 的 WM_CHAR 一并吞掉，否则 EDIT 会 MessageBeep「叮」一声（坑 #27）
+        // Enter / Esc / Tab 的 WM_CHAR 一并吞掉，否则 EDIT 会 MessageBeep「叮」一声（坑 #27）
         if (msg == Win32.WM_CHAR)
         {
             int ch = (int)w;
-            if (ch == 0x0D || ch == 0x0A || ch == Win32.VK_ESCAPE) return IntPtr.Zero;
+            if (ch == 0x0D || ch == 0x0A || ch == Win32.VK_ESCAPE || ch == 0x09) return IntPtr.Zero;
         }
         return Win32.DefSubclassProc(h, msg, w, l);
     }

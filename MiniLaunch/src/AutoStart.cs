@@ -46,6 +46,14 @@ public static class AutoStart
             int end = raw.IndexOf('"', 1);
             return end > 1 ? raw.Substring(1, end - 1) : null;
         }
+        // 未加引号：先看整串是否就是存在的文件（路径含空格的情况）
+        if (File.Exists(raw)) return raw;
+        // 未加引号且带参数：从后往前找「存在的前缀」，兼容 C:\Program Files\App\app.exe --flag
+        for (int i = raw.LastIndexOf(' '); i > 0; i = raw.LastIndexOf(' ', i - 1))
+        {
+            string candidate = raw.Substring(0, i).TrimEnd();
+            if (candidate.Length > 0 && File.Exists(candidate)) return candidate;
+        }
         int sp = raw.IndexOf(' ');
         string p = sp > 0 ? raw.Substring(0, sp) : raw;
         return p.Length > 0 ? p : null;

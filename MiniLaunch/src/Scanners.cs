@@ -11,20 +11,21 @@ public static class Scanners
     public static List<Entry> ScanCustom(AppConfig cfg)
     {
         var list = new List<Entry>();
-        // 快照遍历：UI 线程可能在扫描进行中修改 _cfg.Custom（拖放添加 / 添加文件夹 / 重命名 / 删除），
-        // List<T> 在 Add/RemoveAll 期间被 foreach 会抛 InvalidOperationException，
-        // 而扫描线程未处理异常会直接带崩整个进程（已改为快照 + 线程体 catch 兜底）。
-        // 顺带容忍反序列化出 null 的 Custom（用户手改 config.json 时）。
-        var items = cfg.Custom?.ToArray() ?? Array.Empty<CustomEntry>();
+        // 快照遍历：UI 线程可能在扫描进行中修改 _cfg.Custom（拖放添加 / 添加文件夹 / 重命名 / 删除）。
+        // List<T>.ToArray() 本身不是线程安全的（并发 Add 可能抛 ArgumentException / 复制到 null），
+        // 所以必须与 UI 线程的修改共用同一把锁（lock (cfg)）。
+        CustomEntry[] items;
+        lock (cfg) items = cfg.Custom?.ToArray() ?? Array.Empty<CustomEntry>();
         foreach (var c in items)
         {
             if (string.IsNullOrWhiteSpace(c.Path)) continue;
             string path = c.Path.Trim();
-            string name = string.IsNullOrWhiteSpace(c.Name)
-                ? Path.GetFileNameWithoutExtension(path)
-                : c.Name;
             // 文件夹判定：配置里显式标记，或路径确实是一个存在的目录（兼容旧配置/拖入的目录）
             bool isFolder = c.IsFolder || Directory.Exists(path);
+            string name = string.IsNullOrWhiteSpace(c.Name)
+                ? (isFolder ? Path.GetFileName(path.TrimEnd('\\', '/')) : Path.GetFileNameWithoutExtension(path))
+                : c.Name;
+            if (name.Length == 0) name = path;
             list.Add(Make(name, path, c.Args?.Trim() ?? "", EntrySource.Custom,
                 iconRef: path, workDir: c.WorkDir ?? "", runAs: c.RunAs,
                 isFolder: isFolder));
@@ -40,7 +41,8 @@ public static class Scanners
     public static List<Entry> ScanWebsites(AppConfig cfg)
     {
         var list = new List<Entry>();
-        var items = cfg.Websites?.ToArray() ?? Array.Empty<WebSiteEntry>();
+        WebSiteEntry[] items;
+        lock (cfg) items = cfg.Websites?.ToArray() ?? Array.Empty<WebSiteEntry>();
         foreach (var w in items)
         {
             string url = WebUrl.Normalize(w.Url);
@@ -168,6 +170,11 @@ public static class Scanners
                     string exe = ParseDisplayIcon(displayIcon, ref iconIndex);
                     if (exe.Length == 0) continue;
                     if (!File.Exists(exe)) continue;
+                    // DisplayIcon 也可能指向 .ico / .dll（只是图标来源，不是可启动程序）：
+                    // 直接当 LaunchPath 会打开图片查看器或启动失败，跳过。
+                    string exeExt = Path.GetExtension(exe).ToLowerInvariant();
+                    if (exeExt != ".exe" && exeExt != ".lnk" && exeExt != ".url" &&
+                        exeExt != ".com" && exeExt != ".bat" && exeExt != ".cmd") continue;
 
                     list.Add(Make(disp, exe, "", EntrySource.Registry, exe, iconIndex: iconIndex, workDir: Path.GetDirectoryName(exe) ?? ""));
                 }
@@ -198,15 +205,18 @@ public static class Scanners
                s.Contains("语言包") || s.Contains("language pack") || s.Contains("microsoft windows ");
     }
 
-    static string ParseDisplayIcon(string di, ref int iconIndex)
+    internal static string ParseDisplayIcon(string di, ref int iconIndex)
     {
-        string s = di.Trim().Trim('"');
+        // 先拆索引再 Trim 引号：注册表常见写法是 "C:\Program Files\App\app.exe",0，
+        // 若先 Trim('"') 只会去掉前引号，逗号后留下尾引号 → File.Exists 失败 → 条目被跳过。
+        string s = di.Trim();
         int comma = s.LastIndexOf(',');
         if (comma > 0 && int.TryParse(s[(comma + 1)..].Trim(), out int idx))
         {
             iconIndex = idx;
             s = s[..comma].Trim();
         }
+        s = s.Trim('"');
         try { s = Environment.ExpandEnvironmentVariables(s); } catch { }
         return s;
     }

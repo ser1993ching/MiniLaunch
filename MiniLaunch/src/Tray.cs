@@ -132,7 +132,7 @@ public static class Tray
             case 101: Program.PickAndAddFile(hwnd); break;
             case 110: Program.PickAndAddFolder(hwnd); break;
             case 111: Program.PickAndAddWebSite(hwnd); break;
-            case 102: Program.StartScan(true); break;
+            case 102: Program.StartScan(true, forceUwp: true); break;
             case 103: Program.ToggleAutoStart(); break;
             case 104: Program.OpenConfig(); break;
             case 105: Win32.DestroyWindow(hwnd); break;

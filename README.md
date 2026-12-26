@@ -111,8 +111,8 @@ Delete `MiniLaunch.exe`. If you enabled auto-start, turn it off in the tray menu
 For contributors. Requires .NET 8 SDK, and for publishing: VS Build Tools (MSVC linker) + Windows SDK.
 
 ```bash
-# debug build + self-test
-cd MiniLaunch && dotnet build
+# debug build + self-test（在仓库根目录执行）
+dotnet build MiniLaunch/MiniLaunch.csproj
 ./artifacts/bin/MiniLaunch/debug/MiniLaunch.exe --selftest
 
 # NativeAOT release build → artifacts/publish/MiniLaunch/release_win-x64/
