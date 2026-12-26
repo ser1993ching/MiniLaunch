@@ -6,15 +6,16 @@ Use the repo sidebar's **About** gear (or `Settings → General`). The values be
 
 ---
 
-## Description（描述，上限 350 字符，当前 145）
+## Description（描述，上限 350 字符，当前 246）
 
-> 极简 Windows 启动器：呼出→搜索→启动。纯 Win32 原生自绘，零 NuGet 依赖、零反射。空闲 CPU 0.000%、私有内存仅 15MB、长期挂机内存零增长——低内存、低资源占用。Minimal Win32 launcher: 0% idle CPU, ~15MB RAM.
+> 极简 Windows 启动器：呼出 → 搜索 → 启动。纯 Win32 原生自绘，NativeAOT 单文件约 3.8MB，无需安装 .NET；零 NuGet、零反射，空闲 CPU 0.000%、私有内存约 14MB。支持全拼/首字母/别名搜索、开始菜单/注册表/Store 应用、文件夹与网站快捷入口、拖放添加、使用频率排序、开机自启与后台预取。Minimal Win32 launcher: hotkey, search, launch — tiny, fast, low-memory.
 
 **设计要点 / Rationale**
 
-- 第一句说明它是什么（对标 uTools 的极简启动器）
-- 中段说明技术底座（纯 Win32 自绘、零 NuGet、零反射）
-- **核心卖点：低内存、低资源占用**，附实测数字（0.000% 空闲 CPU、15MB 私有内存、零增长）
+- 第一句说明它是什么（极简 Windows 启动器：呼出 → 搜索 → 启动）
+- 中段说明技术底座与交付形态（纯 Win32 自绘、NativeAOT 单文件约 3.8MB、无需 .NET、零 NuGet、零反射）
+- **核心卖点：低内存、低资源占用**，附实测数字（0.000% 空闲 CPU、约 14MB 私有内存）
+- 补充主要能力（拼音/别名搜索、多来源应用、文件夹/网站快捷入口、拖放、频率排序、开机自启与后台预取）
 - 末尾附英文短句，便于国际访客一眼读懂
 
 ---

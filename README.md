@@ -99,7 +99,7 @@ Tray menu → *Set hotkey…*. The new combination works right away and is saved
 No. The app makes no network calls. Settings and usage history live in `%APPDATA%\MiniLaunch\`.
 
 **Why does a Microsoft Store app sometimes show up a bit later?**
-Store apps are cached for 7 days and scanned after the window first appears, so startup stays instant.
+Store apps are cached for 30 days and refreshed in the background after startup, so the first window stays instant.
 
 **How do I remove it?**
 Delete `MiniLaunch.exe`. If you enabled auto-start, turn it off in the tray menu first. Optionally delete `%APPDATA%\MiniLaunch\`.
