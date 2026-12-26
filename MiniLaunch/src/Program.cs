@@ -101,9 +101,13 @@ public static class Program
             Tray.Notify("热键注册失败", $"“{_cfg.Hotkey}”可能被其他程序占用，右键托盘图标可重新设置。");
 
         // 快速扫描（只读 UWP 缓存，不拉 powershell）放在窗口/托盘/热键之后，
-        // 让启动关键路径先完成；UWP 刷新由独立后台线程延迟执行。
+        // 让启动关键路径先完成；UWP 刷新由独立后台线程执行。
+        // 正常常驻启动（开机自启/手动启动且不立即显示窗口）时窗口本来就是隐藏的，
+        // 直接在后台预取清单，不等首次调出 UI；首次运行/预览模式才等首显后再刷新。
+        bool startupHidden = !firstRun && !args.Contains("--preview") &&
+                             !args.Contains("--hotkey-dialog") && !args.Contains("--name-dialog");
         StartScan(false);
-        ScheduleUwpRefresh(false);
+        ScheduleUwpRefresh(false, startupHidden);
 
         // 自启诊断报告必须晚于热键注册（也晚于 Tray.Init）：报告里含「热键是否注册成功」，
         // 早写的话这两个字段永远是 false，报告会一直误报「★ 热键注册失败」。
@@ -334,13 +338,13 @@ public static class Program
     }
 
     /// <summary>请求后台刷新 UWP 缓存（force=true 绕过 TTL/退避，手动“重新扫描”用）。</summary>
-    public static void ScheduleUwpRefresh(bool force)
+    public static void ScheduleUwpRefresh(bool force, bool startupHidden = false)
     {
         if (force) Interlocked.Exchange(ref _uwpForce, 1);
         Interlocked.Exchange(ref _uwpPending, 1);
         if (Interlocked.CompareExchange(ref _uwpRunning, 1, 0) != 0) return;
 
-        var t = new Thread(UwpRefreshLoop)
+        var t = new Thread(() => UwpRefreshLoop(startupHidden))
         {
             IsBackground = true,
             Name = "MiniLaunch.UwpRefresh",
@@ -349,9 +353,10 @@ public static class Program
         t.Start();
     }
 
-    static void UwpRefreshLoop()
+    static void UwpRefreshLoop(bool startupHidden)
     {
         bool owns = true;
+        bool firstPass = true;
         try
         {
             while (true)
@@ -364,7 +369,8 @@ public static class Program
                     long now = DateTime.UtcNow.Ticks;
                     if (force || Scanners.ShouldRefreshUwp(state, now, false))
                     {
-                        WaitForUwpRefreshWindow(force);
+                        WaitForUwpRefreshWindow(force, firstPass && startupHidden);
+                        firstPass = false;
                         var res = Scanners.RefreshUwp(force);
                         UwpRefreshStatus = res.Outcome switch
                         {
@@ -408,12 +414,20 @@ public static class Program
     }
 
     /// <summary>
-    /// 选择启动 powershell 的时机：手动刷新立即执行；自动刷新等首显后，
-    /// 窗口可见时优先等用户隐藏窗口（最多 15 秒），自启常驻时给开机风暴 5 秒缓冲。
+    /// 选择启动 powershell 的时机：
+    /// · 手动刷新立即执行；
+    /// · 开机自启/常驻隐藏启动：窗口本来就隐藏，给开机风暴 2 秒缓冲后直接后台预取，
+    ///   不等首次调出 UI（这样首次调出 UI 时清单已经准备好）；
+    /// · 首次运行/预览模式：等首显后，窗口可见时优先等隐藏（最多 15 秒）。
     /// </summary>
-    static void WaitForUwpRefreshWindow(bool force)
+    static void WaitForUwpRefreshWindow(bool force, bool startupHidden)
     {
         if (force) return;
+        if (startupHidden)
+        {
+            try { Thread.Sleep(2000); } catch { }
+            return;
+        }
         try { FirstShown.Wait(TimeSpan.FromSeconds(3)); } catch { }
         var w = _win;
         bool visible = w != null && Win32.IsWindowVisible(w.Hwnd);
@@ -422,7 +436,7 @@ public static class Program
             try { Hidden.Wait(TimeSpan.FromSeconds(15)); } catch { }
             return;
         }
-        // 未显示（开机自启常驻）或已隐藏：自启时给开机风暴 5 秒缓冲；已隐藏则直接继续
+        // 未显示或已隐藏：给开机风暴 5 秒缓冲；已隐藏则直接继续
         if (!Hidden.IsSet)
         {
             try { Thread.Sleep(5000); } catch { }
