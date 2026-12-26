@@ -126,7 +126,37 @@ public class UwpCacheItem
 {
     public string Name { get; set; } = "";
     public string AppId { get; set; } = "";
+    /// <summary>最近一次成功扫描的时间戳（旧缓存只有这个字段）。</summary>
     public long CachedTicks { get; set; }
+    /// <summary>最近一次尝试刷新（成功或失败）的时间戳；旧缓存为 0。</summary>
+    public long LastAttemptTicks { get; set; }
+    /// <summary>最近一次尝试是否成功；旧缓存按 CachedTicks&gt;0 推断。</summary>
+    public bool Ok { get; set; }
+}
+
+/// <summary>UWP 磁盘缓存状态（不参与序列化，由 ReadUwpCacheState 汇总）。</summary>
+public class UwpCacheState
+{
+    public List<UwpCacheItem> Items { get; set; } = new();
+    public long LastSuccessTicks { get; set; }
+    public long LastAttemptTicks { get; set; }
+    public bool LastOk { get; set; }
+}
+
+public enum UwpRefreshOutcome
+{
+    SkippedFresh,
+    SkippedBackoff,
+    Success,
+    Failed,
+}
+
+public class UwpRefreshResult
+{
+    public UwpRefreshOutcome Outcome { get; set; }
+    public List<Entry> Entries { get; set; } = new();
+    public long LastSuccessTicks { get; set; }
+    public long LastAttemptTicks { get; set; }
 }
 
 // powershell Get-StartApps 输出项

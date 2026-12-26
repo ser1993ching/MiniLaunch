@@ -222,35 +222,95 @@ public static class Scanners
     }
 
     // ============ UWP / 商店应用（powershell Get-StartApps，带磁盘缓存） ============
-    public static List<Entry> ScanUwp(bool force)
+    /// <summary>缓存有效期：UWP 应用列表变化不频繁，30 天内直接复用；手动“重新扫描”可强制刷新。</summary>
+    public const int UwpCacheTtlDays = 30;
+    /// <summary>刷新失败后的退避时间：避免每次启动都重试 powershell。</summary>
+    public static readonly TimeSpan UwpRetryBackoff = TimeSpan.FromHours(24);
+
+    /// <summary>只读磁盘缓存并转成条目：不启动任何进程，供启动第一阶段快速发布。</summary>
+    public static List<Entry> LoadUwpCacheEntries() => LoadUwpCacheEntries(out _);
+
+    public static List<Entry> LoadUwpCacheEntries(out UwpCacheState state)
     {
-        var (cachedItems, cachedTicks) = ReadUwpCache();
-        if (!force && cachedTicks > 0 &&
-            DateTime.UtcNow.Ticks - cachedTicks < TimeSpan.FromDays(7).Ticks)
-            return CacheToEntries(cachedItems);
+        state = ReadUwpCacheState();
+        return CacheToEntries(state.Items);
+    }
+
+    /// <summary>兼容旧调用：等价于 RefreshUwp(force).Entries。</summary>
+    public static List<Entry> ScanUwp(bool force) => RefreshUwp(force).Entries;
+
+    /// <summary>判断是否需要拉起 powershell 刷新缓存（纯逻辑，自检可直接验证）。</summary>
+    public static bool ShouldRefreshUwp(UwpCacheState state, long nowTicks, bool force)
+    {
+        if (force) return true;
+        if (state.LastOk && state.LastSuccessTicks > 0 &&
+            nowTicks - state.LastSuccessTicks < TimeSpan.FromDays(UwpCacheTtlDays).Ticks)
+            return false;
+        if (!state.LastOk && state.LastAttemptTicks > 0 &&
+            nowTicks - state.LastAttemptTicks < UwpRetryBackoff.Ticks)
+            return false;
+        return true;
+    }
+
+    /// <summary>
+    /// 刷新 UWP 缓存：缓存有效或处于失败退避期时直接返回旧缓存，不启动 powershell。
+    /// 失败时保留旧条目并写入失败哨兵（LastAttemptTicks/Ok=false），下次启动不会立刻重试。
+    /// </summary>
+    public static UwpRefreshResult RefreshUwp(bool force)
+    {
+        var state = ReadUwpCacheState();
+        long now = DateTime.UtcNow.Ticks;
+        if (!ShouldRefreshUwp(state, now, force))
+        {
+            return new UwpRefreshResult
+            {
+                Outcome = state.LastOk ? UwpRefreshOutcome.SkippedFresh : UwpRefreshOutcome.SkippedBackoff,
+                Entries = CacheToEntries(state.Items),
+                LastSuccessTicks = state.LastSuccessTicks,
+                LastAttemptTicks = state.LastAttemptTicks,
+            };
+        }
 
         var apps = RunGetStartApps();
-        if (apps == null) return CacheToEntries(cachedItems); // powershell 失败：沿用旧缓存
+        if (apps == null)
+        {
+            WriteUwpCache(state.Items, state.LastSuccessTicks, now, ok: false);
+            return new UwpRefreshResult
+            {
+                Outcome = UwpRefreshOutcome.Failed,
+                Entries = CacheToEntries(state.Items),
+                LastSuccessTicks = state.LastSuccessTicks,
+                LastAttemptTicks = now,
+            };
+        }
 
-        long now = DateTime.UtcNow.Ticks;
         var items = new List<UwpCacheItem>();
         foreach (var a in apps)
         {
             if (string.IsNullOrEmpty(a.AppId) || !a.AppId.Contains('!')) continue; // 只留包化 AUMID
-            items.Add(new UwpCacheItem { Name = a.Name, AppId = a.AppId, CachedTicks = now });
+            items.Add(new UwpCacheItem
+            {
+                Name = a.Name ?? "",
+                AppId = a.AppId,
+                CachedTicks = now,
+                LastAttemptTicks = now,
+                Ok = true,
+            });
         }
-        // 写盘时追加一条空名哨兵：即使一个包化应用都没有，也记录“已扫描”的时间戳，
-        // 否则每次启动都会重复拉 powershell（缓存里没条目 → 判定为无缓存）。
-        var write = new List<UwpCacheItem>(items.Count + 1);
-        write.AddRange(items);
-        write.Add(new UwpCacheItem { Name = "", AppId = "", CachedTicks = now });
-        try { ConfigStore.SaveAtomic(Paths.UwpCachePath, JsonSerializer.Serialize(write, JsonCtx.Default.ListUwpCacheItem)); } catch { }
-        return CacheToEntries(items);
+        WriteUwpCache(items, now, now, ok: true);
+        return new UwpRefreshResult
+        {
+            Outcome = UwpRefreshOutcome.Success,
+            Entries = CacheToEntries(items),
+            LastSuccessTicks = now,
+            LastAttemptTicks = now,
+        };
     }
 
-    /// <summary>读取 UWP 磁盘缓存：返回（有效条目，扫描时间戳）。</summary>
-    public static (List<UwpCacheItem> Items, long Ticks) ReadUwpCache()
+    /// <summary>读取 UWP 磁盘缓存状态：兼容旧格式（没有 LastAttemptTicks/Ok 字段）。</summary>
+    public static UwpCacheState ReadUwpCacheState()
     {
+        var state = new UwpCacheState();
         try
         {
             if (File.Exists(Paths.UwpCachePath))
@@ -258,20 +318,74 @@ public static class Scanners
                 var l = JsonSerializer.Deserialize(File.ReadAllText(Paths.UwpCachePath), JsonCtx.Default.ListUwpCacheItem);
                 if (l != null)
                 {
-                    long ticks = 0;
-                    var items = new List<UwpCacheItem>(l.Count);
+                    long maxTicks = 0;
+                    UwpCacheItem? sentinel = null;
                     foreach (var it in l)
                     {
-                        if (it.CachedTicks > ticks) ticks = it.CachedTicks;
-                        if (string.IsNullOrEmpty(it.Name) || string.IsNullOrEmpty(it.AppId)) continue; // 哨兵
-                        items.Add(it);
+                        if (it == null) continue;
+                        if (it.CachedTicks > maxTicks) maxTicks = it.CachedTicks;
+                        if (string.IsNullOrEmpty(it.Name) || string.IsNullOrEmpty(it.AppId))
+                        {
+                            sentinel ??= it;
+                            continue; // 哨兵
+                        }
+                        state.Items.Add(it);
                     }
-                    return (items, ticks);
+                    state.LastSuccessTicks = sentinel != null && sentinel.CachedTicks > 0
+                        ? sentinel.CachedTicks
+                        : maxTicks;
+                    if (sentinel != null && sentinel.LastAttemptTicks > 0)
+                    {
+                        state.LastAttemptTicks = sentinel.LastAttemptTicks;
+                        state.LastOk = sentinel.Ok;
+                    }
+                    else
+                    {
+                        // 旧缓存只有 CachedTicks：有成功时间就视为成功缓存
+                        state.LastAttemptTicks = state.LastSuccessTicks;
+                        state.LastOk = state.LastSuccessTicks > 0;
+                    }
+                    return state;
                 }
             }
         }
         catch { }
-        return (new List<UwpCacheItem>(), 0);
+        return state;
+    }
+
+    /// <summary>读取 UWP 磁盘缓存：返回（有效条目，最近成功扫描时间戳）。</summary>
+    public static (List<UwpCacheItem> Items, long Ticks) ReadUwpCache()
+    {
+        var state = ReadUwpCacheState();
+        return (state.Items, state.LastSuccessTicks);
+    }
+
+    static void WriteUwpCache(List<UwpCacheItem> items, long lastSuccessTicks, long lastAttemptTicks, bool ok)
+    {
+        // 写盘时追加一条空名哨兵：即使一个包化应用都没有，也记录“已扫描/已尝试”的时间戳，
+        // 否则每次启动都会重复拉 powershell（缓存里没条目 → 判定为无缓存）。
+        var write = new List<UwpCacheItem>(items.Count + 1);
+        foreach (var it in items)
+        {
+            if (string.IsNullOrEmpty(it.Name) || string.IsNullOrEmpty(it.AppId)) continue;
+            write.Add(new UwpCacheItem
+            {
+                Name = it.Name,
+                AppId = it.AppId,
+                CachedTicks = it.CachedTicks,
+                LastAttemptTicks = it.LastAttemptTicks,
+                Ok = it.Ok,
+            });
+        }
+        write.Add(new UwpCacheItem
+        {
+            Name = "",
+            AppId = "",
+            CachedTicks = lastSuccessTicks,
+            LastAttemptTicks = lastAttemptTicks,
+            Ok = ok,
+        });
+        try { ConfigStore.SaveAtomic(Paths.UwpCachePath, JsonSerializer.Serialize(write, JsonCtx.Default.ListUwpCacheItem)); } catch { }
     }
 
     static List<Entry> CacheToEntries(List<UwpCacheItem> items)
@@ -286,13 +400,24 @@ public static class Scanners
         return list;
     }
 
+    static string PowerShellPath()
+    {
+        try
+        {
+            string p = Path.Combine(Environment.SystemDirectory, "WindowsPowerShell", "v1.0", "powershell.exe");
+            if (File.Exists(p)) return p;
+        }
+        catch { }
+        return "powershell.exe";
+    }
+
     static List<StartAppItem>? RunGetStartApps()
     {
         Process? p = null;
         try
         {
-            var psi = new ProcessStartInfo("powershell.exe",
-                "-NoProfile -ExecutionPolicy Bypass -Command \"[Console]::OutputEncoding=[Text.Encoding]::UTF8; Get-StartApps | ConvertTo-Json -Compress\"")
+            var psi = new ProcessStartInfo(PowerShellPath(),
+                "-NoLogo -NoProfile -NonInteractive -ExecutionPolicy Bypass -Command \"[Console]::OutputEncoding=[Text.Encoding]::UTF8; $a=@(Get-StartApps | Select-Object Name,AppID); ConvertTo-Json -InputObject $a -Compress\"")
             {
                 UseShellExecute = false,
                 RedirectStandardOutput = true,
@@ -313,13 +438,14 @@ public static class Scanners
             var outTask = p.StandardOutput.ReadToEndAsync();
             if (!p.WaitForExit(20_000))
             {
-                try { p.Kill(); } catch { }
+                try { p.Kill(entireProcessTree: true); } catch { try { p.Kill(); } catch { } }
                 try { p.WaitForExit(3000); } catch { }
                 return null;
             }
             // 进程已退出 → stdout 必已关闭，任务会立即完成
             string json = outTask.GetAwaiter().GetResult();
             try { errTask.Wait(1000); } catch { }
+            if (p.ExitCode != 0) return null;
             return ParseStartAppsJson(json);
         }
         catch

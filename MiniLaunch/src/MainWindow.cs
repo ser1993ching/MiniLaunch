@@ -101,7 +101,6 @@ public sealed class MainWindow
 
     public void ShowWin()
     {
-        Program.NotifyFirstShown();
         Win32.GetCursorPos(out var pt);
         IntPtr mon = Win32.MonitorFromPoint(pt, Win32.MONITOR_DEFAULTTONEAREST);
         var mi = new Win32.MONITORINFO { cbSize = Marshal.SizeOf<Win32.MONITORINFO>() };
@@ -120,6 +119,7 @@ public sealed class MainWindow
 
         Win32.ShowWindow(Hwnd, Win32.SW_SHOW);
         ForceForeground();
+        Program.NotifyFirstShown();
         // 清空搜索框：WM_SETTEXT 会派生 EN_CHANGE → Requery，先置标记避免重复跑一遍查询
         _suppressRequery = true;
         try { Win32.SetWindowTextW(_edit, ""); } finally { _suppressRequery = false; }
@@ -130,6 +130,7 @@ public sealed class MainWindow
     public void HideWin()
     {
         Win32.ShowWindow(Hwnd, Win32.SW_HIDE);
+        Program.NotifyHidden();
     }
 
     /// <summary>外部状态变化（如热键改动）后请求重绘，用于刷新底栏提示。</summary>

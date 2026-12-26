@@ -656,11 +656,59 @@ public static class SelfTest
             var cachedEntries = Scanners.ScanUwp(false); // 应直接走磁盘缓存，不再拉 powershell
             Check(cachedEntries.Count == cacheItems.Count, "UWP 缓存复用（不再重复拉 powershell）",
                 $"entries={cachedEntries.Count} cache={cacheItems.Count}");
+            var freshState = Scanners.ReadUwpCacheState();
+            Check(freshState.LastOk && freshState.LastAttemptTicks > 0, "UWP 成功哨兵记录尝试时间",
+                $"ok={freshState.LastOk} attempt={freshState.LastAttemptTicks}");
+            Check(!Scanners.ShouldRefreshUwp(freshState, DateTime.UtcNow.Ticks, false), "UWP 新鲜缓存不刷新");
+            Check(Scanners.ShouldRefreshUwp(freshState,
+                    DateTime.UtcNow.Ticks + TimeSpan.FromDays(Scanners.UwpCacheTtlDays + 1).Ticks, false),
+                "UWP 过期缓存需要刷新");
+            Check(Scanners.ShouldRefreshUwp(freshState, DateTime.UtcNow.Ticks, true), "UWP 强制刷新绕过缓存");
+            var freshResult = Scanners.RefreshUwp(false);
+            Check(freshResult.Outcome == UwpRefreshOutcome.SkippedFresh && freshResult.Entries.Count == cacheItems.Count,
+                "UWP 缓存有效时 RefreshUwp 跳过 powershell", $"outcome={freshResult.Outcome}");
+            var loaded = Scanners.LoadUwpCacheEntries();
+            Check(loaded.Count == cacheItems.Count, "UWP 只读缓存加载条目", $"loaded={loaded.Count}");
         }
         else
         {
             Check(true, "UWP 缓存复用（本机无法运行 powershell，跳过校验）");
         }
+
+        // ---- 6d. UWP 缓存兼容与失败退避 ----
+        long oldNow = DateTime.UtcNow.Ticks;
+        try
+        {
+            File.WriteAllText(Paths.UwpCachePath,
+                "[{\"Name\":\"OldApp\",\"AppId\":\"Old_1!App\",\"CachedTicks\":" + oldNow + "}]");
+            var oldState = Scanners.ReadUwpCacheState();
+            Check(oldState.Items.Count == 1 && oldState.LastOk && oldState.LastAttemptTicks == oldNow &&
+                  !Scanners.ShouldRefreshUwp(oldState, oldNow, false),
+                "UWP 旧缓存格式兼容（无 LastAttemptTicks/Ok）",
+                $"items={oldState.Items.Count} ok={oldState.LastOk} attempt={oldState.LastAttemptTicks}");
+        }
+        catch (Exception ex) { Check(false, "UWP 旧缓存格式兼容", ex.Message); }
+
+        long failNow = DateTime.UtcNow.Ticks;
+        long oldSuccess = failNow - TimeSpan.FromDays(Scanners.UwpCacheTtlDays + 10).Ticks;
+        try
+        {
+            File.WriteAllText(Paths.UwpCachePath,
+                "[{\"Name\":\"OldApp\",\"AppId\":\"Old_1!App\",\"CachedTicks\":" + oldSuccess + "}," +
+                "{\"Name\":\"\",\"AppId\":\"\",\"CachedTicks\":" + oldSuccess + ",\"LastAttemptTicks\":" + failNow + ",\"Ok\":false}]");
+            var failState = Scanners.ReadUwpCacheState();
+            Check(!failState.LastOk && failState.LastAttemptTicks == failNow && failState.Items.Count == 1,
+                "UWP 失败哨兵读取", $"ok={failState.LastOk} attempt={failState.LastAttemptTicks} items={failState.Items.Count}");
+            Check(!Scanners.ShouldRefreshUwp(failState, failNow, false), "UWP 失败退避期内不刷新");
+            Check(Scanners.ShouldRefreshUwp(failState,
+                    failNow + Scanners.UwpRetryBackoff.Ticks + TimeSpan.FromMinutes(1).Ticks, false),
+                "UWP 失败退避期过后重试");
+            Check(Scanners.ShouldRefreshUwp(failState, failNow, true), "UWP 强制刷新绕过失败退避");
+            var backoff = Scanners.RefreshUwp(false);
+            Check(backoff.Outcome == UwpRefreshOutcome.SkippedBackoff && backoff.Entries.Count == 1,
+                "UWP 失败退避时 RefreshUwp 不拉 powershell", $"outcome={backoff.Outcome} entries={backoff.Entries.Count}");
+        }
+        catch (Exception ex) { Check(false, "UWP 失败退避", ex.Message); }
 
         // ---- 7. 合并去重 ----
         var e1 = Scanners.Make("Chrome", @"C:\x\chrome.exe", "", EntrySource.StartMenu, @"C:\x\chrome.exe");

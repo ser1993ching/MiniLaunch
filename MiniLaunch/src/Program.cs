@@ -16,20 +16,27 @@ public static class Program
     static IconCache _icons = null!;
     static MainWindow? _win;
     /// <summary>扫描进行中标志；扫描期间又来的请求记在 _scanPending 里，扫完立刻再扫一轮。</summary>
-    static int _scanning, _scanPending, _scanForceUwp;
+    static int _scanning, _scanPending;
+    /// <summary>UWP 后台刷新线程状态：同一时间只允许一个刷新线程，请求合并。</summary>
+    static int _uwpRunning, _uwpPending, _uwpForce;
 
     /// <summary>热键是否注册成功（诊断用）。</summary>
     public static bool HotkeyOk { get; private set; }
 
-    /// <summary>UWP 扫描是否已完成（诊断用）。</summary>
+    /// <summary>UWP 缓存是否已加载/刷新完成（诊断用）。</summary>
     public static bool UwpScanned { get; private set; }
+
+    /// <summary>UWP 刷新状态（诊断用）。</summary>
+    public static string UwpRefreshStatus { get; private set; } = "缓存已加载";
 
     /// <summary>启动瞬间的路径探针（诊断用）。</summary>
     static string _startupDiag = "";
 
-    /// <summary>窗口首次显示信号：UWP 扫描（需拉 powershell）拖到首次显示之后再做。</summary>
+    /// <summary>窗口首次显示信号：UWP 刷新（需拉 powershell）拖到首次显示之后再做。</summary>
     static readonly ManualResetEventSlim FirstShown = new(false);
     static int _firstShown;
+    /// <summary>窗口隐藏信号：UWP 刷新优先等用户用完窗口（隐藏）后再启动 powershell。</summary>
+    static readonly ManualResetEventSlim Hidden = new(false);
 
     public static AppConfig Cfg => _cfg;
 
@@ -70,8 +77,6 @@ public static class Program
 
         Dpi.EnableAwareness();
 
-        StartScan(false);
-
         // 命名事件必须在**主线程**先建好：第二个实例 Set() 时若本进程还没 Create，信号会直接丢掉。
         // 等待线程必须等 _win 建好之后再启动：AutoReset 事件一旦被 WaitOne 消费，
         // 若此时 _win 还是 null，信号就被丢弃（表现为「双击 exe 没反应」一次）。
@@ -94,6 +99,11 @@ public static class Program
         HotkeyOk = hkOk;
         if (!hkOk)
             Tray.Notify("热键注册失败", $"“{_cfg.Hotkey}”可能被其他程序占用，右键托盘图标可重新设置。");
+
+        // 快速扫描（只读 UWP 缓存，不拉 powershell）放在窗口/托盘/热键之后，
+        // 让启动关键路径先完成；UWP 刷新由独立后台线程延迟执行。
+        StartScan(false);
+        ScheduleUwpRefresh(false);
 
         // 自启诊断报告必须晚于热键注册（也晚于 Tray.Init）：报告里含「热键是否注册成功」，
         // 早写的话这两个字段永远是 false，报告会一直误报「★ 热键注册失败」。
@@ -267,7 +277,7 @@ public static class Program
         //   · 刚加的条目不会出现在列表里（要重启才看得到）；
         //   · 刚删的条目被旧快照 publish 回去（删了还在、还能回车启动）。
         // 改成记账，扫完立刻再扫一轮。
-        if (forceUwp) Interlocked.Exchange(ref _scanForceUwp, 1);
+        if (forceUwp) ScheduleUwpRefresh(true);
         Interlocked.Exchange(ref _scanPending, 1);
         if (Interlocked.CompareExchange(ref _scanning, 1, 0) != 0) return;
 
@@ -279,8 +289,7 @@ public static class Program
                 while (true)
                 {
                     Interlocked.Exchange(ref _scanPending, 0);
-                    bool force = Interlocked.Exchange(ref _scanForceUwp, 0) != 0;
-                    try { DoScan(force); }
+                    try { DoScan(); }
                     // 兑底：扫描线程的任何异常都不能带崩进程（列出错误便于诊断）
                     catch (Exception ex) { try { NativeOut.WriteLine("扫描线程异常: " + ex.GetType().Name + ": " + ex.Message); } catch { } }
                     // 先释放所有权再检查 pending：避免「判 0 之后、置 0 之前」到达的请求被吞掉。
@@ -309,23 +318,120 @@ public static class Program
         t.Start();
     }
 
-    static void DoScan(bool forceUwp)
+    static void DoScan()
     {
-        // 第一阶段（快，约 30ms）：自定义 + 网站 + 开始菜单 + 注册表 → 先发布，窗口不必等 UWP
+        // 快速扫描（约 30ms）：自定义 + 网站 + 开始菜单 + 注册表 + UWP 磁盘缓存。
+        // 这里绝不启动 powershell；UWP 刷新由独立后台线程延迟执行。
         var custom = Scanners.ScanCustom(_cfg);
         var web = Scanners.ScanWebsites(_cfg);
         var sm = Scanners.ScanStartMenu();
         var reg = Scanners.ScanRegistry();
-        PublishEntries(custom, sm, reg, new List<Entry>(), web);
-
-        // 第二阶段（慢，首次要 1.3s 拉 powershell）：等「窗口首次显示」或 3 秒超时（先到者触发）。
-        // 开机自启常驻时窗口可能永远不显示——此前用 FirstShown.Wait() 无限阻塞，
-        // 结果是 UWP 应用永远扫不到、永远搜不出来。现在最多等 3 秒就照常扫。
-        try { FirstShown.Wait(TimeSpan.FromSeconds(3)); } catch { }
-        var uwp = Scanners.ScanUwp(forceUwp);
-        PublishEntries(custom, sm, reg, uwp, web, final: true);
+        var uwp = Scanners.LoadUwpCacheEntries(out var uwpState);
+        // 没有成功缓存时先不裁剪用量：等后台刷新完成后再裁，避免误删 UWP 用量记录。
+        PublishEntries(custom, sm, reg, uwp, web, final: uwpState.LastSuccessTicks > 0);
         UwpScanned = true;
-        WriteAutoStartReport();   // UWP 状态已定，诊断报告重写一遍（否则永远是「尚未完成」）
+        WriteAutoStartReport();
+    }
+
+    /// <summary>请求后台刷新 UWP 缓存（force=true 绕过 TTL/退避，手动“重新扫描”用）。</summary>
+    public static void ScheduleUwpRefresh(bool force)
+    {
+        if (force) Interlocked.Exchange(ref _uwpForce, 1);
+        Interlocked.Exchange(ref _uwpPending, 1);
+        if (Interlocked.CompareExchange(ref _uwpRunning, 1, 0) != 0) return;
+
+        var t = new Thread(UwpRefreshLoop)
+        {
+            IsBackground = true,
+            Name = "MiniLaunch.UwpRefresh",
+            Priority = ThreadPriority.BelowNormal,
+        };
+        t.Start();
+    }
+
+    static void UwpRefreshLoop()
+    {
+        bool owns = true;
+        try
+        {
+            while (true)
+            {
+                Interlocked.Exchange(ref _uwpPending, 0);
+                bool force = Interlocked.Exchange(ref _uwpForce, 0) != 0;
+                try
+                {
+                    var state = Scanners.ReadUwpCacheState();
+                    long now = DateTime.UtcNow.Ticks;
+                    if (force || Scanners.ShouldRefreshUwp(state, now, false))
+                    {
+                        WaitForUwpRefreshWindow(force);
+                        var res = Scanners.RefreshUwp(force);
+                        UwpRefreshStatus = res.Outcome switch
+                        {
+                            UwpRefreshOutcome.Success => "刷新成功",
+                            UwpRefreshOutcome.Failed => "刷新失败（24 小时内不再重试）",
+                            UwpRefreshOutcome.SkippedFresh => "缓存有效",
+                            UwpRefreshOutcome.SkippedBackoff => "失败退避中",
+                            _ => "未知",
+                        };
+                        UwpScanned = true;
+                        if (res.Outcome == UwpRefreshOutcome.Success || res.Outcome == UwpRefreshOutcome.Failed)
+                            StartScan(false); // 重新读缓存并发布；不会再次触发刷新
+                        WriteAutoStartReport();
+                    }
+                    else
+                    {
+                        UwpRefreshStatus = state.LastOk ? "缓存有效" : "失败退避中";
+                        UwpScanned = true;
+                        WriteAutoStartReport();
+                    }
+                }
+                catch (Exception ex)
+                {
+                    try { NativeOut.WriteLine("UWP 刷新线程异常: " + ex.GetType().Name + ": " + ex.Message); } catch { }
+                }
+                Interlocked.Exchange(ref _uwpRunning, 0);
+                owns = false;
+                if (Volatile.Read(ref _uwpPending) == 0) break;
+                if (Interlocked.CompareExchange(ref _uwpRunning, 1, 0) != 0) break;
+                owns = true;
+            }
+        }
+        finally
+        {
+            if (owns)
+            {
+                Interlocked.Exchange(ref _uwpRunning, 0);
+                if (Volatile.Read(ref _uwpPending) != 0) ScheduleUwpRefresh(false);
+            }
+        }
+    }
+
+    /// <summary>
+    /// 选择启动 powershell 的时机：手动刷新立即执行；自动刷新等首显后，
+    /// 窗口可见时优先等用户隐藏窗口（最多 15 秒），自启常驻时给开机风暴 5 秒缓冲。
+    /// </summary>
+    static void WaitForUwpRefreshWindow(bool force)
+    {
+        if (force) return;
+        try { FirstShown.Wait(TimeSpan.FromSeconds(3)); } catch { }
+        var w = _win;
+        bool visible = w != null && Win32.IsWindowVisible(w.Hwnd);
+        if (visible)
+        {
+            try { Hidden.Wait(TimeSpan.FromSeconds(15)); } catch { }
+            return;
+        }
+        // 未显示（开机自启常驻）或已隐藏：自启时给开机风暴 5 秒缓冲；已隐藏则直接继续
+        if (!Hidden.IsSet)
+        {
+            try { Thread.Sleep(5000); } catch { }
+        }
+        w = _win;
+        if (w != null && Win32.IsWindowVisible(w.Hwnd))
+        {
+            try { Hidden.Wait(TimeSpan.FromSeconds(15)); } catch { }
+        }
     }
 
     static void PublishEntries(List<Entry> custom, List<Entry> sm, List<Entry> reg, List<Entry> uwp,
@@ -351,11 +457,18 @@ public static class Program
         if (_usage.PruneTo(keep, before) > 0) ConfigStore.SaveUsage(_usage);
     }
 
-    /// <summary>窗口首次显示（幂等）：用于触发 UWP 扫描等延后任务。</summary>
+    /// <summary>窗口显示（幂等）：用于触发 UWP 刷新等延后任务；每次显示都重置隐藏信号。</summary>
     public static void NotifyFirstShown()
     {
+        try { Hidden.Reset(); } catch { }
         if (Interlocked.Exchange(ref _firstShown, 1) == 0)
             FirstShown.Set();
+    }
+
+    /// <summary>窗口隐藏：UWP 刷新优先在用户用完窗口后启动。</summary>
+    public static void NotifyHidden()
+    {
+        try { Hidden.Set(); } catch { }
     }
 
     public static void AddFiles(string[] files)
@@ -707,7 +820,7 @@ public static class Program
         sb.AppendLine("  路径自检 : " + _startupDiag);
         sb.AppendLine();
         sb.AppendLine("热键      " + _cfg.Hotkey + " → " + (HotkeyOk ? "已注册" : "★ 注册失败（可能被输入法占用）"));
-        sb.AppendLine("UWP 扫描  " + (UwpScanned ? "已完成" : "尚未完成"));
+        sb.AppendLine("UWP 扫描  " + (UwpScanned ? "已完成" : "尚未完成") + "  " + UwpRefreshStatus);
         sb.AppendLine("稳定安装目录 " + AutoStart.InstallDir);
         sb.AppendLine();
         sb.AppendLine("--- 本次启动的自愈过程 ---");
