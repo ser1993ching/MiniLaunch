@@ -35,6 +35,7 @@ internal static class Win32
     public const int WM_MOUSELEAVE = 0x02A3;
     public const int WM_DROPFILES = 0x0233;
     public const int WM_DPICHANGED = 0x02E0;
+    public const int WM_TIMER = 0x0113;
     public const int WM_APP = 0x8000;
     public const int WM_APP_SHOW = WM_APP + 1;
     public const int WM_APP_TRAY = WM_APP + 2;
@@ -69,6 +70,8 @@ internal static class Win32
     public const uint ES_AUTOHSCROLL = 0x80;
     public const uint WS_EX_TOPMOST = 0x8;
     public const uint WS_EX_TOOLWINDOW = 0x80;
+    public const uint WS_EX_LAYERED = 0x80000;
+    public const uint LWA_ALPHA = 0x2;
 
     public static uint Rgb(int r, int g, int b) => (uint)(r | (g << 8) | (b << 16));
 
@@ -318,6 +321,19 @@ internal static class Win32
     public static extern bool SetWindowPos(IntPtr hWnd, IntPtr hWndInsertAfter, int x, int y, int cx, int cy, uint uFlags);
     public static readonly IntPtr HWND_TOPMOST = new(-1);
     public const uint SWP_NOSIZE = 0x1, SWP_NOMOVE = 0x2, SWP_NOZORDER = 0x4, SWP_NOACTIVATE = 0x10;
+
+    [DllImport("user32.dll", SetLastError = true)]
+    public static extern bool SetLayeredWindowAttributes(IntPtr hwnd, uint crKey, byte bAlpha, uint dwFlags);
+
+    [DllImport("user32.dll", SetLastError = true)]
+    public static extern UIntPtr SetTimer(IntPtr hWnd, UIntPtr nIDEvent, uint uElapse, IntPtr lpTimerFunc);
+
+    [DllImport("user32.dll", SetLastError = true)]
+    public static extern bool KillTimer(IntPtr hWnd, UIntPtr uIDEvent);
+
+    [DllImport("user32.dll", SetLastError = true)]
+    public static extern bool SystemParametersInfoW(uint uiAction, uint uiParam, out int pvParam, uint fWinIni);
+    public const uint SPI_GETCLIENTAREAANIMATION = 0x1042;
 
     [DllImport("user32.dll")]
     public static extern bool GetCursorPos(out POINT lpPoint);

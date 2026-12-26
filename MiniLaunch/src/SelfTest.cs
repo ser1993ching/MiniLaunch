@@ -863,6 +863,9 @@ public static class SelfTest
         // 回归：Alt+F4 / 系统关闭只能隐藏，不能把常驻启动器整个退掉（否则热键+托盘一起消失）
         Win32.SendMessageW(mw.Hwnd, Win32.WM_CLOSE, IntPtr.Zero, IntPtr.Zero);
         Check(Win32.IsWindow(mw.Hwnd), "主窗口收到 WM_CLOSE 只隐藏、不销毁");
+        Check(MainWindow.AnimEase(0f) == 0f && MainWindow.AnimEase(1f) == 1f, "窗口动画缓动端点正确");
+        Check(MainWindow.AnimEase(0.5f) > 0.5f, "窗口动画缓动为 ease-out");
+        Check(MainWindow.AnimEase(0.25f) < MainWindow.AnimEase(0.75f), "窗口动画缓动单调递增");
         Win32.DestroyWindow(mw.Hwnd);
 
         // 父目录：根目录下一级要返回 C:\（不是 C:），UNC 共享根没有父目录

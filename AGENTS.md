@@ -33,7 +33,7 @@ dotnet publish MiniLaunch/MiniLaunch.csproj -c Release -r win-x64 --self-contain
 cp artifacts/publish/MiniLaunch/release_win-x64/MiniLaunch.exe \
    artifacts/publish/MiniLaunch/release_win-x64/MiniLaunch.pdb \
    "/e/code/启动器/publish/win-x64/"
-# 发布后必须核对：./MiniLaunch.exe --selftest 应显示 198 项通过（拿到旧产物会显示 186/155/127/70/60/45/38）
+# 发布后必须核对：./MiniLaunch.exe --selftest 应显示 201 项通过（拿到旧产物会显示 198/186/155/127/70/60/45/38）
 ```
 
 开发辅助（仅调试用，发布不包含）：
@@ -170,8 +170,8 @@ MiniLaunch/src/
 
 `MiniLaunch/app.ico` 为应用图标（生成脚本 `tools/make_icon.py`，见「应用图标」）。
 
-改动完成基线（2026-12-26 实测）：`dotnet build` 0 警告 0 错误，`--selftest` **198 通过 / 0 失败**，退出码 0；
-发布版（NativeAOT 原生单文件）同样是 198 项全绿。
+改动完成基线（2026-12-26 实测）：`dotnet build` 0 警告 0 错误，`--selftest` **201 通过 / 0 失败**，退出码 0；
+发布版（NativeAOT 原生单文件）同样是 201 项全绿。
 
 ## 运行时数据
 
@@ -252,6 +252,7 @@ MiniLaunch/src/
 47. **常驻启动器的主窗口 `WM_CLOSE` 只能隐藏**：不拦的话 Alt+F4 走 `DefWindowProc` → `DestroyWindow` → `PostQuitMessage`，整个进程退出，热键和托盘一起消失，用户会以为程序「自己没了」。退出只走托盘菜单。
 48. **开机自启诊断报告必须晚于热键注册**：报告里含「热键 → 已注册/注册失败」与「UWP 扫描是否完成」，以前在 `HealAutoStart`（热键注册之前）里写，两个字段永远是 false → 报告一直误报「★ 热键注册失败」。现在改为 `WriteAutoStartReport()`（热键注册后一次、UWP 扫完再一次，后台线程低优先级写）。
 49. **开始菜单递归要挡重解析点 + 深度上限**：目录联接/符号链接指回自身就是无限递归，而 `StackOverflowException` 在 .NET 里**无法捕获**，直接崩进程。`Scanners.CollectFiles` 现在跳过 `FileAttributes.ReparsePoint` 且深度上限 8。
+53. **窗口显示动画用 `WS_EX_LAYERED` + 临时 `SetTimer`**：主窗口创建时带 `WS_EX_LAYERED`，`OnCreate` 必须 `SetLayeredWindowAttributes(alpha=255)`，否则分层窗口默认不可见；`ShowWin` 首次显示时只做约 140ms 的淡入（ease-out 透明度，窗口位置一步到位、**不做位移**），`PreviewMode`/系统关闭动画时跳过。动画只在显示期间存在临时 timer，结束、隐藏、`WM_DESTROY`、`WM_DPICHANGED` 都要 `KillTimer` 并恢复 alpha=255；`PrintWindow` 截图已验证可用。
 
 ## 运行环境兼容性
 
@@ -283,7 +284,7 @@ _footerY/_footerH   底部快捷键栏（38）
 ## 工作方式约定
 
 - 先读 `方案.md` / `详细计划.md` / `审查记录.md` 再动结构性代码；功能裁剪清单在 `方案.md` 第八节（插件/剪贴板/截图/同步等**明确不做**）。
-- 改动完成的标准：`dotnet build` 0 警告 0 错误 + `--selftest` 全绿（当前基线 198 项通过）。新增能力时同步加断言到 `SelfTest.cs`。
+- 改动完成的标准：`dotnet build` 0 警告 0 错误 + `--selftest` 全绿（当前基线 201 项通过）。新增能力时同步加断言到 `SelfTest.cs`。
 - 提交后会自动推送到 GitHub 和 Gitee（全局 git hook，见 `tools/install-autopush-hook.sh`）：
   每次 `git commit` 触发 `post-commit` → 逐个检查 **github.com / gitee.com** 的远端，
   先判断平台上**是否已创建对应仓库**（GitHub 走 `api.github.com`，Gitee 走 `gitee.com/api/v5`），

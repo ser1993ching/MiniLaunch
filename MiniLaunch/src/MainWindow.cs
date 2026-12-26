@@ -8,6 +8,9 @@ public sealed class MainWindow
     public const string ClassName = "MiniLaunchWnd";
     const int EditId = 1;
     const int VisibleRows = 8;
+    const int AnimTimerId = 1;
+    const int AnimDurationMs = 140;
+    const uint AnimIntervalMs = 15;
 
     // 基准尺寸（96 DPI）
     const int BaseW = 720, BasePad = 16, BaseRowH = 54, BaseFooterH = 38, BaseIcon = 34;
@@ -41,6 +44,10 @@ public sealed class MainWindow
 
     /// <summary>预览模式（--preview 启动）：不因失焦自动隐藏，便于截图与界面调试。</summary>
     public bool PreviewMode;
+
+    /// <summary>窗口显示动画状态（仅淡入，约 140ms；仅显示期间存在临时 timer）。</summary>
+    bool _animating;
+    long _animStartTicks;
 
     /// <summary>DPI 重算后的布局尺寸（自检用：校验窗口客户区与之一致）。</summary>
     internal int LayoutWidth => _w;
@@ -83,7 +90,7 @@ public sealed class MainWindow
         if (atom == 0) throw new InvalidOperationException("RegisterClassW 失败: " + Marshal.GetLastWin32Error());
 
         IntPtr hwnd = Win32.CreateWindowExW(
-            Win32.WS_EX_TOPMOST | Win32.WS_EX_TOOLWINDOW,
+            Win32.WS_EX_TOPMOST | Win32.WS_EX_TOOLWINDOW | Win32.WS_EX_LAYERED,
             ClassName, "", Win32.WS_POPUP,
             100, 100, self._w, self._h,
             IntPtr.Zero, IntPtr.Zero, hinst, IntPtr.Zero);
@@ -115,7 +122,22 @@ public sealed class MainWindow
         // 小屏（工作区高 < 窗口高）时钳到贴底：否则底部行/底栏掉出屏幕（如 1024×768）
         int maxY = waT + Math.Max(0, waH - _h - Scale(8));
         if (y > maxY) y = maxY;
+
+        bool wasVisible = Win32.IsWindowVisible(Hwnd);
+        bool animate = !wasVisible && CanAnimate();
+        CancelAnimation(reset: true);
+        // 窗口位置始终一步到位（不做位移），动画只改透明度
         Win32.SetWindowPos(Hwnd, Win32.HWND_TOPMOST, x, y, 0, 0, Win32.SWP_NOSIZE);
+        if (animate)
+        {
+            _animStartTicks = Environment.TickCount64;
+            _animating = true;
+            Win32.SetLayeredWindowAttributes(Hwnd, 0, 0, Win32.LWA_ALPHA);
+        }
+        else
+        {
+            Win32.SetLayeredWindowAttributes(Hwnd, 0, 255, Win32.LWA_ALPHA);
+        }
 
         Win32.ShowWindow(Hwnd, Win32.SW_SHOW);
         ForceForeground();
@@ -125,12 +147,79 @@ public sealed class MainWindow
         try { Win32.SetWindowTextW(_edit, ""); } finally { _suppressRequery = false; }
         Requery();
         if (Win32.SetFocus(_edit) == IntPtr.Zero) { /* 前台切换失败时下次点击仍有焦点 */ }
+
+        if (animate)
+        {
+            // 先让首帧在 alpha=0 时画好，再开始淡入，避免淡入过程中出现空白帧
+            if (_animating && Win32.IsWindowVisible(Hwnd))
+            {
+                Win32.UpdateWindow(Hwnd);
+                if (Win32.SetTimer(Hwnd, (UIntPtr)AnimTimerId, AnimIntervalMs, IntPtr.Zero) == UIntPtr.Zero)
+                    FinishAnimation();
+            }
+            else if (_animating)
+            {
+                FinishAnimation();
+            }
+        }
     }
 
     public void HideWin()
     {
+        CancelAnimation(reset: true);
         Win32.ShowWindow(Hwnd, Win32.SW_HIDE);
         Program.NotifyHidden();
+    }
+
+    /// <summary>ease-out cubic：开始快、结束慢，让弹出更柔和。</summary>
+    internal static float AnimEase(float t)
+    {
+        t = Math.Clamp(t, 0f, 1f);
+        float inv = 1f - t;
+        return 1f - inv * inv * inv;
+    }
+
+    bool CanAnimate()
+    {
+        if (PreviewMode || Hwnd == IntPtr.Zero) return false;
+        try
+        {
+            if (Win32.SystemParametersInfoW(Win32.SPI_GETCLIENTAREAANIMATION, 0, out int enabled, 0))
+                return enabled != 0;
+        }
+        catch { }
+        return true;
+    }
+
+    void OnAnimTick()
+    {
+        if (!_animating)
+        {
+            Win32.KillTimer(Hwnd, (UIntPtr)AnimTimerId);
+            return;
+        }
+        long elapsed = Environment.TickCount64 - _animStartTicks;
+        float t = Math.Clamp(elapsed / (float)AnimDurationMs, 0f, 1f);
+        byte alpha = (byte)Math.Clamp((int)Math.Round(255 * AnimEase(t)), 0, 255);
+        Win32.SetLayeredWindowAttributes(Hwnd, 0, alpha, Win32.LWA_ALPHA);
+        if (t >= 1f) FinishAnimation();
+    }
+
+    void FinishAnimation()
+    {
+        if (Hwnd != IntPtr.Zero) Win32.KillTimer(Hwnd, (UIntPtr)AnimTimerId);
+        _animating = false;
+        if (Hwnd != IntPtr.Zero)
+            Win32.SetLayeredWindowAttributes(Hwnd, 0, 255, Win32.LWA_ALPHA);
+    }
+
+    void CancelAnimation(bool reset)
+    {
+        if (!_animating) return;
+        if (Hwnd != IntPtr.Zero) Win32.KillTimer(Hwnd, (UIntPtr)AnimTimerId);
+        _animating = false;
+        if (reset && Hwnd != IntPtr.Zero)
+            Win32.SetLayeredWindowAttributes(Hwnd, 0, 255, Win32.LWA_ALPHA);
     }
 
     /// <summary>外部状态变化（如热键改动）后请求重绘，用于刷新底栏提示。</summary>
@@ -281,6 +370,7 @@ public sealed class MainWindow
 
             case Win32.WM_DPICHANGED:
             {
+                CancelAnimation(reset: true);
                 float dpi = (ushort)Win32.LOWORD(w);
                 RecalcMetrics(dpi / 96f);
                 CreateFonts();
@@ -297,6 +387,14 @@ public sealed class MainWindow
             case Win32.WM_PAINT:
                 OnPaint();
                 return IntPtr.Zero;
+
+            case Win32.WM_TIMER:
+                if ((int)w == AnimTimerId)
+                {
+                    OnAnimTick();
+                    return IntPtr.Zero;
+                }
+                break;
 
             case Win32.WM_CTLCOLOREDIT:
                 // 注意：wParam 是 HDC，lParam 才是指控件句柄
@@ -461,6 +559,7 @@ public sealed class MainWindow
                 break;
 
             case Win32.WM_DESTROY:
+                CancelAnimation(reset: false);
                 ReleaseBuffer();
                 DeleteFonts();
                 foreach (var b in Brushes)
@@ -475,6 +574,8 @@ public sealed class MainWindow
     void OnCreate(IntPtr h)
     {
         Hwnd = h;
+        // WS_EX_LAYERED 窗口必须先设置 alpha 才会显示；默认完全不透明。
+        Win32.SetLayeredWindowAttributes(h, 0, 255, Win32.LWA_ALPHA);
         uint dpi = Dpi.ForWindow(h);
         RecalcMetrics(dpi / 96f);
         // 窗口是按 96 DPI 尺寸创建的；高 DPI 下必须把窗口撑到重算后的尺寸，
